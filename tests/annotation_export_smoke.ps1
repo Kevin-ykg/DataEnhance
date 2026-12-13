@@ -35,6 +35,7 @@ $exportOptions = $assembly.GetType('DataEnhance.Annotations.ExportOptions')
 $exporter = $assembly.GetType('DataEnhance.Annotations.AnnotationExporter')
 
 $run = Join-Path $PSScriptRoot ('run_annotation_export_' + (Get-Date -Format 'yyyyMMdd_HHmmss_fff'))
+$env:DATAENHANCE_USER_DIR = Join-Path $run 'user'
 $destination = Join-Path $run 'exports'
 $det = Join-Path $run '检测'
 $seg = Join-Path $run '分割'

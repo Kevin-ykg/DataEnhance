@@ -58,6 +58,7 @@ public static class PromptRaster {
 }
 '@
 $run = Join-Path $PSScriptRoot ('bench_sam_prompts_' + (Get-Date -Format 'yyyyMMdd_HHmmss_fff') + "_$PID")
+$env:DATAENHANCE_USER_DIR = Join-Path $run 'user'
 $null = New-Item -ItemType Directory -Path $run
 $samples = [Collections.Generic.List[object]]::new()
 $instance = [Reflection.BindingFlags]'Instance,NonPublic'

@@ -20,7 +20,8 @@ internal static class BatchPrediction
         string modelName = Path.GetFileName(model.Path);
         string modelKey = model.CacheKey;
         using var writeLock = store.LockWrites();
-        var headers = store.ReadHeaders();
+        // 只复用本次会话已生成或用户明确恢复的记录。取消时未处理部分不会混入旧批次。
+        var headers = dataset.Images.Select(image => image.BatchReview).ToArray();
         progress.Report(new("逐图推理", 0, total));
         TimeSpan lastUpdate = timer.Elapsed;
         void Advance()
@@ -43,7 +44,8 @@ internal static class BatchPrediction
             try
             {
                 stamp = BatchImageStamp.Read(image.Path);
-                if (!retry.Contains(image.Index) && headers[image.Index]?.Matches(modelKey, confidence, stamp) == true)
+                if (!retry.Contains(image.Index) && headers[image.Index] is { } known &&
+                    known.Matches(modelKey, confidence, stamp) && store.ReadHeader(image.Index)?.Version == known.Version)
                 {
                     cached++;
                     Advance();

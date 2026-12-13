@@ -6,7 +6,10 @@ using System.Windows;
 
 namespace DataEnhance.Annotations;
 
-internal sealed record ModelCandidate(int ClassId, string? Name, double Score, Point[] Vertices);
+internal sealed record ModelCandidate(int ClassId, string? Name, double Score, Point[] Vertices)
+{
+    internal string ScoreText => Score.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+}
 internal sealed record ModelPrediction(int Width, int Height, ModelCandidate[] Candidates);
 
 /// <summary>持有单个 YOLO 推理子进程。编辑器串行发送请求，返回点使用原图像素坐标。</summary>

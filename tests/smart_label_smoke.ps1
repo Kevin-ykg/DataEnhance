@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.6
+#Requires -Version 7.6
 param(
     [ValidateSet('Debug','Release')][string]$Configuration = 'Release',
     [ValidateSet('SlimSAM','SAM2.1-Tiny','SAM2.1-Small')][string]$ModelName = 'SlimSAM',
@@ -34,6 +34,7 @@ try {
     [Threading.SynchronizationContext]::SetSynchronizationContext([Windows.Threading.DispatcherSynchronizationContext]::new())
 
     $run = Join-Path $PSScriptRoot ('run_smart_label_' + (Get-Date -Format 'yyyyMMdd_HHmmss_fff') + "_$PID")
+    $env:DATAENHANCE_USER_DIR = Join-Path $run 'user'
     $images = Join-Path $run 'images'
     $null = New-Item -ItemType Directory -Path $images
     $file = Join-Path $images '目标.png'

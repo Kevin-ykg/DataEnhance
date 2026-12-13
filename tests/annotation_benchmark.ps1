@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string]$YoloImage,
     [string]$AppDirectory = (Join-Path (Split-Path $PSScriptRoot -Parent) 'release'),
     [ValidateRange(6,60)][int]$Repeats = 6,
-    [ValidateRange(0,5000)][int]$DwellMs = 250
+    [ValidateRange(0,5000)][int]$DwellMs = 250,
+    [switch]$Forward4K
 )
 $ErrorActionPreference = 'Stop'
 if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') { throw 'Run with pwsh -Sta.' }
@@ -12,6 +13,7 @@ $output = (Resolve-Path -LiteralPath $AppDirectory).Path
 $modelPath = (Resolve-Path -LiteralPath $YoloModel).Path
 $example = Get-Item -LiteralPath $YoloImage
 $run = Join-Path $PSScriptRoot ('bench_annotation_' + (Get-Date -Format 'yyyyMMdd_HHmmss_fff') + "_$PID")
+$env:DATAENHANCE_USER_DIR=Join-Path $run 'user'
 $null = New-Item -ItemType Directory -Path "$run\large","$run\yolo","$run\sam"
 [AppContext]::SetData('APP_CONTEXT_BASE_DIRECTORY',$output)
 $desktop = Get-ChildItem -LiteralPath (Join-Path $env:ProgramFiles 'dotnet/shared/Microsoft.WindowsDesktop.App') -Directory -Filter '10.*' |
@@ -40,7 +42,10 @@ try {
     $large.Save("$run\large\00.jpg",[Drawing.Imaging.ImageFormat]::Jpeg)
     $small.Save("$run\sam\00.png",[Drawing.Imaging.ImageFormat]::Png)
 } finally { $large.Dispose(); $small.Dispose() }
-Copy-Item -LiteralPath "$run\large\00.jpg" -Destination "$run\large\01.jpg"
+$last=if($Forward4K){$Repeats}else{1}
+foreach($number in 1..$last) {
+    Copy-Item -LiteralPath "$run\large\00.jpg" -Destination ("$run\large\{0:D2}.jpg" -f $number)
+}
 Copy-Item -LiteralPath "$run\sam\00.png" -Destination "$run\sam\01.png"
 foreach ($index in 0,1) { Copy-Item -LiteralPath $example.FullName -Destination "$run\yolo\$index$($example.Extension)" }
 
@@ -119,18 +124,26 @@ try {
     $prefetch = $editorType.GetMethod('PrefetchAdjacent',$instance)
     if ($prefetch) { $prefetch.Invoke($editor,[object[]]@([int]1)) }
     Render-Frame
+    $cacheHits=0
     for ($i=1; $i -le $Repeats; $i++) {
         Wait-Dwell
+        $pendingPhoto=$editorType.GetField('_prefetch',$instance).GetValue($editor)
+        $hit=$pendingPhoto -and $pendingPhoto.Work.IsCompletedSuccessfully -and $null -ne $pendingPhoto.Work.Result
+        if ($hit){$cacheHits++}
+        $destination=if($Forward4K){$i}else{$i % 2}
         $watch.Restart()
-        $nav = $editorType.GetMethod('Navigate',$instance).Invoke($editor,[object[]]@([int]($i % 2)))
+        $nav = $editorType.GetMethod('Navigate',$instance).Invoke($editor,[object[]]@([int]$destination))
         Wait-Dispatcher { $nav.IsCompleted }
         $null = $nav.GetAwaiter().GetResult()
         Render-Frame
         Record-Sample '4K 切图到首帧' $i $watch.Elapsed.TotalMilliseconds
+        $samples[$samples.Count-1] | Add-Member -NotePropertyName Prefetched -NotePropertyValue $hit
+        if($editorType.GetField('_imageIndex',$instance).GetValue($editor) -ne $destination){ throw 'Wrong navigation target' }
     }
 
     Setup-Dataset "$run\yolo"
     $trained = $assembly.GetType('DataEnhance.Annotations.TrainedModel')
+    Write-Host "Adjacent photo ready before 4K navigation: $cacheHits/$Repeats"
     $python = $trained.GetMethod('ConfiguredPython',$static).Invoke($null,$null)
     if (!$python) { throw 'Configure a YOLO Python interpreter before benchmarking.' }
     $watch.Restart()
@@ -196,14 +209,61 @@ try {
         Wait-Dispatcher { $pending.IsCompleted }
         $null = $pending.GetAwaiter().GetResult()
         $compact = [Windows.Size]::new(800,600)
+        $window.FindName('_tabs').Tag='compact'
         [Windows.Media.VisualTreeHelper]::SetRootDpi($view,[Windows.DpiScale]::new(1.5,1.5))
         $view.Measure($compact)
         $view.Arrange([Windows.Rect]::new($compact))
         $view.UpdateLayout()
-        if ($editor.FindName('CandidateList').ActualHeight -lt 32) { throw 'Compact layout clips the candidate rows.' }
+        $list=$editor.FindName('CandidateList')
+        $count=$list.Items.Count
+        if ($count -eq 0 -or $list.ActualHeight -lt 32) { throw "Compact layout has $count candidates at height $($list.ActualHeight)." }
+        if ($editor.FindName('CandidateClass')) {
+            $editor.FindName('CandidateClass').Text='__unknown_class__'
+            if ($list.Items.Count -ne 0) {throw 'Candidate class filter'}
+            $editor.FindName('CandidateClass').Text=''
+            $editor.FindName('MinScore').Text='1.5'
+            if ($list.Items.Count -ne 0) {throw 'Invalid score'}
+            $editor.FindName('MinScore').Text='0'
+            if ($list.Items.Count -ne $count) {throw 'Candidate filter reset'}
+            $view.UpdateLayout()
+            Write-Host "Compact candidate height $($list.ActualHeight) DIP, $count candidates"
+        }
         $highDpi = [Windows.Media.Imaging.RenderTargetBitmap]::new(1200,900,144,144,[Windows.Media.PixelFormats]::Pbgra32)
         $highDpi.Render($view)
         Save-ReviewFrame $highDpi 'review-compact-150.png'
+        if ($editor.FindName('ToolStripScroll')) {
+            function Read-EditorLayout {
+                $view.UpdateLayout()
+                [Windows.Threading.Dispatcher]::CurrentDispatcher.Invoke([action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle)
+                $view.UpdateLayout()
+                foreach ($name in 'Surface','SmartTool','PredictTool','ObjectTabs','NextImage','ImageList','FileStatus','ToolStripScroll') {
+                    $element=$editor.FindName($name)
+                    $point=$element.TranslatePoint([Windows.Point]::new(0,0),$view)
+                    "$name $($point.X) $($point.Y) $($element.ActualWidth) $($element.ActualHeight)"
+                }
+            }
+            foreach ($dims in @(@(800,600,1.5),@(1366,768,1.0),@(1920,1080,1.25))) {
+                $w,$h,$dpi=$dims
+                $size=[Windows.Size]::new($w/$dpi,$h/$dpi)
+                $window.FindName('_tabs').Tag=if ($size.Width -lt 1020){'compact'}else{'full'}
+                [Windows.Media.VisualTreeHelper]::SetRootDpi($view,[Windows.DpiScale]::new($dpi,$dpi))
+                $view.Measure($size)
+                $view.Arrange([Windows.Rect]::new($size))
+                $initial=Read-EditorLayout
+                foreach($mode in 'Smart','Model','Smart','Model'){
+                    $editorType.GetMethod('SetTool',$instance).Invoke($editor,[object[]]@([Enum]::Parse($toolType,$mode),$false))
+                    if ($mode -eq 'Model') { $editor.FindName('ObjectTabs').SelectedIndex=1 }
+                    else {
+                        $editor.FindName('SmartMultiPrompt').IsChecked=$true
+                        $editor.FindName('SmallTarget').IsChecked=$true
+                        $editorType.GetMethod('UpdateSmartPromptActions',$instance).Invoke($editor,$null)
+                    }
+                    $diff=Compare-Object $initial (Read-EditorLayout)
+                    if($diff){throw "$mode layout shifted at $dims $($diff | Out-String)"}
+                }
+                Write-Host "Stable model/SAM layout $dims $($initial[0])"
+            }
+        }
     }
 } finally {
     if ($yolo) { $yolo.Dispose() }

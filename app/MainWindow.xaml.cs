@@ -17,7 +17,7 @@ public sealed partial class MainWindow : Window
     private bool CanPreview => CanBrowseDuringBatch && !_previewBusy && !_splitPage.IsRunning;
     private bool CanStartOperation => !_busy && !_previewBusy && !_checkingHalcon && !_splitPage.IsRunning;
     private string? _cancelPath;
-    private StreamWriter? _writer;
+    private BatchLog? _writer;
     private string? _currentLog;
     private readonly Queue<string> _visible = new();
     private DateTime _lastPaint;
@@ -31,6 +31,8 @@ public sealed partial class MainWindow : Window
         MinWidth = Math.Min(620, Width);
         MinHeight = Math.Min(400, Height);
         RegisterPages();
+        _recursivePreview.Click += (_,_) => ClearPreview("扫描范围已修改，请重新加载。");
+        _splitPage.ConfirmSource = _annotationEditor.AllowDiskRead;
         _splitPage.SetAnnotationSource(() => _annotationEditor.ActiveDataset?.Options);
         _splitPage.RunningChanged += UpdateInteractionState;
         _annotationEditor.ActiveDatasetChanged += UpdateInteractionState;
@@ -51,7 +53,7 @@ public sealed partial class MainWindow : Window
         SizeChanged += (_, _) => ApplyResponsiveLayout();
         PreviewKeyDown += async (_, e) =>
         {
-            if (_tabs.SelectedItem is TabItem { Tag: "preview" } && CanPreview && Keyboard.FocusedElement is not TextBox &&
+            if (_tabs.SelectedItem is TabItem { Tag: "preview" } && CanBrowseDuringBatch && !_splitPage.IsRunning && Keyboard.FocusedElement is not TextBox &&
                 !_pages["preview"].TaskSettings.IsKeyboardFocusWithin &&
                 (e.Key == Key.A || e.Key == Key.D || e.Key == Key.Left || e.Key == Key.Right))
             {
@@ -71,7 +73,7 @@ public sealed partial class MainWindow : Window
                 e.Cancel = !_annotationEditor.ConfirmLeave();
             }
         };
-        Closed += (_, _) => _annotationEditor.ReleaseSmartLabel();
+        Closed += (_, _) => { WorkspaceHistory.Current.Flush(); _annotationEditor.ReleaseSmartLabel(); };
         Append("就绪。", true);
     }
 

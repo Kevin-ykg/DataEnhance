@@ -28,6 +28,9 @@ def main():
         target = USER_CONFIG_DIR / FONT_UNICODE
         if not target.exists():
             shutil.copyfile(local_font, target)
+    arial = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "arial.ttf"
+    if arial.is_file() and not (USER_CONFIG_DIR / "Arial.ttf").exists():
+        shutil.copyfile(arial, USER_CONFIG_DIR / "Arial.ttf")
     data = check_det_dataset(str(yaml), autodownload=False)
     assert data["names"] == {entry["id"]: entry["name"] for entry in summary["classes"]}
     for split in ("train", "val"):

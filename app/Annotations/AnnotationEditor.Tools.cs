@@ -14,6 +14,7 @@ public partial class AnnotationEditor
     private readonly SmartLabel _smart = new();
     private CopiedShape? _copied;
     private AnnotationTool _tool;
+    private int _toolRevision;
     private bool _loadingModel, _closed;
     private CancellationTokenSource? _modelLoad;
 
@@ -69,7 +70,7 @@ public partial class AnnotationEditor
         LoadModel.ToolTip = _trainedModel?.Path ?? _smart.Model?.Folder ?? "加载训练模型或点提示模型";
         SmartOptions.Visibility = _tool == AnnotationTool.Smart ? Visibility.Visible : Visibility.Collapsed;
         SmartModelName.Text = _smart.Model?.Name ?? "";
-        SmartModelName.ToolTip = _smart.Model?.Folder;
+        SmartModelName.ToolTip = $"{_smart.Model?.Folder}\n{_smart.Timing}";
         UpdateSmartPromptActions();
         foreach (var entry in PointPromptModels.Items.OfType<MenuItem>())
             if (entry.Tag is string name)
@@ -82,9 +83,18 @@ public partial class AnnotationEditor
         if (_loading || _image?.Photo == null || (tool != AnnotationTool.Pan && !CanEdit))
             return;
         if (_tool != tool)
+        {
+            ToolStripScroll.ScrollToLeftEnd();
             ResetSmartPrompts();
+        }
+        _toolRevision++;
+        if (tool != AnnotationTool.Model)
+        {
+            PauseBatchReview();
+            if (ImageFilter.SelectedIndex is 5 or 6) ImageFilter.SelectedIndex = 0;
+        }
         _tool = tool;
-        if (tool is AnnotationTool.Draw or AnnotationTool.Select)
+        if (tool != AnnotationTool.Model)
             ObjectTabs.SelectedItem = ObjectsTab;
         Surface.SetTool(tool);
         if (focus)
@@ -109,6 +119,8 @@ public partial class AnnotationEditor
 
     private void CutSelected()
     {
+        if (ShapeList.SelectedItems.Count > 1) { ShowNote("剪切一次只能操作一个对象。", true); return; }
+        if (Surface.Protected(_selected)) { ShowNote("请先解锁对象。", true); return; }
         CopySelected();
         DeleteSelected();
     }
@@ -170,6 +182,7 @@ public partial class AnnotationEditor
     {
         if (_loadingModel)
             return;
+        int requestedRevision = _toolRevision;
         using var load = BeginModelLoad("准备点提示模型");
         ResetSmartPrompts();
         var progress = ModelProgress(load);
@@ -183,6 +196,8 @@ public partial class AnnotationEditor
                 return;
             }
             _smart.SetModel(model);
+            if (_toolRevision != requestedRevision)
+                return;
             SetTool(AnnotationTool.Smart);
             if (CanEdit)
                 ShowModeHint();

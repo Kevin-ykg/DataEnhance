@@ -10,6 +10,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>DataEnhance</AssemblyName>
+    <Version>5.0.0</Version>
     <ApplicationIcon>Assets\DataEnhance.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <OutputPath>..\artifacts\app\$(Configuration)\</OutputPath>

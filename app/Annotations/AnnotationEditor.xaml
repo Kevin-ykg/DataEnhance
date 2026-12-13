@@ -60,7 +60,10 @@
                     <Button x:Name="AuditData" Style="{StaticResource WorkspaceButton}" Content="数据质检…" Click="Audit_Click" />
                 </StackPanel>
                 <Menu Background="Transparent" Foreground="#203A52" Margin="12,0,0,0" VerticalAlignment="Center">
+                        <MenuItem Header="最近" SubmenuOpened="Recent_Open"><MenuItem Header="最近数据"/></MenuItem>
                         <MenuItem Header="编辑">
+                            <MenuItem x:Name="AuditAgain" Header="重新质检上次范围" IsEnabled="False" Click="AuditAgain_Click"/>
+                            <MenuItem x:Name="OpenExport" Header="打开上次导出目录" IsEnabled="False" Click="OpenExport_Click"/>
                             <MenuItem x:Name="UndoEdit" Header="撤销" InputGestureText="Ctrl+Z" Click="Undo_Click" />
                             <MenuItem x:Name="RedoEdit" Header="重做" InputGestureText="Ctrl+Y" Click="Redo_Click" />
                             <Separator />
@@ -69,6 +72,12 @@
                             <MenuItem x:Name="PasteShape" Header="粘贴" InputGestureText="Ctrl+V" Click="PasteShape_Click" />
                         </MenuItem>
                         <MenuItem Header="视图">
+                            <MenuItem Header="专注模式" Tag="focus" InputGestureText="F11" Click="Display_Click"/>
+                            <MenuItem Header="切换填充透明度" Tag="opacity" Click="Display_Click"/>
+                            <MenuItem Header="隐藏 / 显示当前类别" Tag="hideClass" Click="Display_Click"/>
+                            <MenuItem Header="锁定 / 解锁当前类别" Tag="lockClass" Click="Display_Click"/>
+                            <MenuItem Header="显示并解锁全部" Tag="show" Click="Display_Click"/>
+                            <MenuItem Header="快捷键帮助" Click="Help_Click"/>
                             <MenuItem x:Name="FitView" Header="适应窗口" InputGestureText="F" Click="Fit_Click" />
                             <MenuItem x:Name="ActualSize" Header="原始大小 1:1" Click="ActualSize_Click" />
                             <Separator />
@@ -86,6 +95,10 @@
                                 <MenuItem Header="选择模型目录…" Click="LoadModel_Click" />
                             </MenuItem>
                             <Separator />
+                            <MenuItem Header="恢复上次预标注" Click="RestoreBatch_Click" />
+                            <MenuItem Header="清除预标注缓存…" Click="ClearBatch_Click" />
+                            <Separator />
+                            <MenuItem Header="卸载模型并释放资源" Click="Unload_Click"/>
                             <MenuItem Header="设置 Python 环境…" Click="ConfigurePython_Click" />
                         </MenuItem>
                 </Menu>
@@ -97,7 +110,7 @@
                 <ColumnDefinition Width="47" />
                 <ColumnDefinition Width="*" MinWidth="156" />
                 <ColumnDefinition Width="8" />
-                <ColumnDefinition Width="270" MinWidth="206" />
+                <ColumnDefinition x:Name="SideColumn" Width="292" MinWidth="206" />
             </Grid.ColumnDefinitions>
             <Border Background="White" BorderBrush="#D2DCE7" BorderThickness="1" CornerRadius="5" Margin="0,0,5,0">
                 <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
@@ -132,15 +145,25 @@
                 <Grid>
                     <a:AnnotationCanvas x:Name="Surface" AutomationProperties.Name="标注画布" />
                     <c:CopyableText x:Name="CanvasPlaceholder" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                    Foreground="#A3B5CA" FontSize="16" Text="尚未打开图像" />
+                                    Foreground="#A3B5CA" FontSize="16" Text="打开数据开始标注    ·    从「最近」继续上次工作" />
                 </Grid>
             </Border>
             <GridSplitter Grid.Column="2" Style="{StaticResource PanelSplitter}" ResizeDirection="Columns"
                           AutomationProperties.Name="调整画布和标注面板宽度" />
-            <Border Grid.Column="3" BorderBrush="#D2DCE7" BorderThickness="1" Background="White"
+            <Border x:Name="Inspector" Grid.Column="3" BorderBrush="#D2DCE7" BorderThickness="1" Background="White"
                     CornerRadius="5" Padding="7">
                 <ScrollViewer x:Name="InspectorScroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-                    <DockPanel Height="{Binding ViewportHeight, ElementName=InspectorScroll}" MinHeight="345">
+                    <DockPanel Height="{Binding ViewportHeight, ElementName=InspectorScroll}">
+                        <DockPanel.Style>
+                            <Style TargetType="DockPanel">
+                                <Setter Property="MinHeight" Value="456" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsExpanded, ElementName=ClassForm}" Value="True">
+                                        <Setter Property="MinHeight" Value="572" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </DockPanel.Style>
                         <StackPanel DockPanel.Dock="Top">
                             <c:CopyableText Style="{StaticResource Caption}" Text="当前类别" Margin="3,0,0,3" />
                             <Grid>
@@ -167,9 +190,9 @@
                         </StackPanel>
                         <Grid>
                             <Grid.RowDefinitions>
-                                <RowDefinition x:Name="ObjectsRow" Height="2*" MinHeight="64" />
+                                <RowDefinition x:Name="ObjectsRow" Height="2*" MinHeight="180" />
                                 <RowDefinition Height="7" />
-                                <RowDefinition Height="3*" MinHeight="86" />
+                                <RowDefinition Height="3*" MinHeight="112" />
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
                             <TabControl x:Name="ObjectTabs" Background="White" SelectionChanged="ObjectTabs_Changed">
@@ -179,17 +202,20 @@
                             </TabItem.Header>
                             <DockPanel>
                             <DockPanel DockPanel.Dock="Top" Margin="3,0,0,3">
+                                <Button Content="定位" Tag="locate" Click="Display_Click" Style="{StaticResource WorkspaceButton}"/>
+                                <Button Content="隐藏" Tag="hide" Click="Display_Click" Style="{StaticResource WorkspaceButton}"/>
+                                <Button Content="锁定" Tag="lock" Click="Display_Click" Style="{StaticResource WorkspaceButton}"/>
                                 <Button x:Name="DeleteShape" DockPanel.Dock="Right" Style="{StaticResource WorkspaceButton}"
                                         Content="删除" AutomationProperties.Name="删除选中对象" ToolTip="Delete" Click="Delete_Click" />
                             </DockPanel>
-                            <ListBox x:Name="ShapeList" Style="{StaticResource InspectorList}"
+                            <ListBox SelectionMode="Extended" x:Name="ShapeList" Style="{StaticResource InspectorList}"
                                      AutomationProperties.Name="标注对象" SelectionChanged="Shape_Changed">
                                 <ListBox.ItemTemplate>
                                     <DataTemplate>
                                         <DockPanel Margin="2,2">
                                             <Border DockPanel.Dock="Left" Width="7" Height="7" CornerRadius="3.5"
                                                     Background="{Binding Swatch}" Margin="2,0,8,0" />
-                                            <c:CopyableText Text="{Binding Caption, Mode=OneWay}" ActivateListItem="True" />
+                                            <c:CopyableText Text="{Binding Caption, Mode=OneWay}" IsHitTestVisible="False" />
                                         </DockPanel>
                                     </DataTemplate>
                                 </ListBox.ItemTemplate>
@@ -201,7 +227,18 @@
                                     <TextBlock x:Name="CandidateHeading" FontWeight="SemiBold" Foreground="#203A52" Text="待复核候选 · 0" />
                                 </TabItem.Header>
                                 <DockPanel>
+                                    <Grid DockPanel.Dock="Top">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="类别" VerticalAlignment="Center" Margin="3,0"/>
+                                        <TextBox x:Name="CandidateClass" Grid.Column="1" AutomationProperties.Name="候选类别" ToolTip="按类别 ID 或名称筛选" TextChanged="FilterCandidates"/>
+                                        <TextBlock Grid.Column="2" Text="最低分" VerticalAlignment="Center" Margin="5,0"/>
+                                        <TextBox x:Name="MinScore" Grid.Column="3" AutomationProperties.Name="候选最低分" ToolTip="最低分 0～1" TextChanged="FilterCandidates"/>
+                                    </Grid>
                                     <WrapPanel DockPanel.Dock="Top">
+                                        <TextBlock x:Name="ReviewProgress" VerticalAlignment="Center" Foreground="#405E78" Margin="3,0,8,0"/>
                                         <Button x:Name="AcceptCandidate" Style="{StaticResource WorkspaceButton}"
                                                 Content="采纳" ToolTip="Enter" Click="AcceptCandidate_Click" />
                                         <Button x:Name="RejectCandidate" Style="{StaticResource WorkspaceButton}"
@@ -233,8 +270,8 @@
                                     <ComboBoxItem Content="已标注" />
                                     <ComboBoxItem Content="负样本" />
                                     <ComboBoxItem Content="异常" />
-                                    <ComboBoxItem Content="待审图像" />
-                                    <ComboBoxItem Content="预标注失败" />
+                                    <ComboBoxItem x:Name="PendingFilter" Content="待审图像" />
+                                    <ComboBoxItem x:Name="FailedFilter" Content="预标注失败" />
                                 </ComboBox>
                                 <Grid Margin="0,0,4,0">
                                     <TextBox x:Name="ImageSearch" AutomationProperties.Name="搜索文件名" TextChanged="ImageSearch_Changed" />
@@ -261,9 +298,10 @@
                                             <c:CopyableText DockPanel.Dock="Right" Text="{Binding Status, Mode=OneWay}" FontSize="11"
                                                             Foreground="#536777" Margin="6,0,0,0" ActivateListItem="True" />
                                             <c:CopyableText DockPanel.Dock="Right" Text="{Binding ReviewStatus, Mode=OneWay}" FontSize="11"
+                                                            Visibility="{Binding Tag, RelativeSource={RelativeSource AncestorType=ListBox}, FallbackValue=Collapsed}"
                                                             Foreground="#155C89" Margin="5,0,0,0" ActivateListItem="True"
                                                             ToolTip="{Binding ReviewToolTip}" />
-                                            <c:CopyableText Text="{Binding Name, Mode=OneWay}" ActivateListItem="True" />
+                                            <c:CopyableText Text="{Binding Name, Mode=OneWay}" IsHitTestVisible="False" />
                                         </DockPanel>
                                     </DataTemplate>
                                 </ListBox.ItemTemplate>
@@ -281,84 +319,97 @@
         </Grid>
         <Border Grid.Row="2" Background="White" BorderBrush="#D2DCE7" BorderThickness="1" CornerRadius="5"
                 Padding="9,5" Margin="0,7,0,0">
-            <StackPanel>
-                <DockPanel x:Name="DatasetOperationPanel" Visibility="Collapsed" Margin="0,0,0,4">
-                    <Button x:Name="CancelDatasetOperation" DockPanel.Dock="Right" Style="{StaticResource WorkspaceButton}"
-                            Content="取消" Click="CancelDatasetOperation_Click" />
-                    <ProgressBar x:Name="DatasetOperationProgress" DockPanel.Dock="Left" Width="100" Height="6"
-                                 Margin="0,0,8,0" AutomationProperties.Name="数据操作进度" />
-                    <c:CopyableText x:Name="DatasetOperationStage" Style="{StaticResource Caption}" />
-                </DockPanel>
-                <DockPanel x:Name="ModelLoadingPanel" Visibility="Collapsed" Margin="0,0,0,4">
-                    <Button x:Name="CancelModelLoad" DockPanel.Dock="Right" Style="{StaticResource WorkspaceButton}"
-                            Content="取消加载" Click="CancelModelLoad_Click" />
-                    <ProgressBar DockPanel.Dock="Left" Width="75" Height="5" IsIndeterminate="True" Margin="0,0,8,0"
-                                 AutomationProperties.Name="模型加载进度" />
-                    <c:CopyableText x:Name="ModelLoadingStage" Style="{StaticResource Caption}" />
-                </DockPanel>
-                <WrapPanel x:Name="SmartOptions" Visibility="Collapsed" Margin="0,0,0,3">
-                    <c:CopyableText x:Name="SmartModelName" Style="{StaticResource Caption}" Margin="0,0,12,0" />
-                    <CheckBox x:Name="SmartMultiPrompt" Content="多点修正" Click="SmartMultiPrompt_Click"
-                              ToolTip="左键加前景点，右键加背景点，Enter 采纳。" />
-                    <CheckBox x:Name="SmallTarget" Content="小目标细化" Click="SmallTarget_Click"
-                              ToolTip="在鼠标周围编码局部图像，并细化边缘清楚的小目标。" />
-                    <StackPanel Orientation="Horizontal">
-                        <StackPanel.Style>
-                            <Style TargetType="StackPanel">
-                                <Setter Property="Visibility" Value="Collapsed" />
-                                <Style.Triggers>
-                                    <DataTrigger Binding="{Binding IsChecked, ElementName=SmallTarget}" Value="True">
-                                        <Setter Property="Visibility" Value="Visible" />
-                                    </DataTrigger>
-                                </Style.Triggers>
-                            </Style>
-                        </StackPanel.Style>
-                        <ComboBox x:Name="ContourOffsetMode" SelectedIndex="0" SelectionChanged="ContourOffset_Changed"
-                                  AutomationProperties.Name="小目标轮廓偏移方向">
-                            <ComboBoxItem Content="原轮廓" />
-                            <ComboBoxItem Content="外扩" />
-                            <ComboBoxItem Content="内缩" />
-                        </ComboBox>
-                        <TextBox x:Name="ContourOffsetPixels" Text="1" Width="52" TextChanged="ContourOffset_Changed"
-                                 AutomationProperties.Name="小目标轮廓偏移像素数" ToolTip="输入原图的整数像素数" />
-                        <c:CopyableText Text="原图 px" VerticalAlignment="Center" />
-                    </StackPanel>
-                </WrapPanel>
-                <WrapPanel x:Name="SmartPromptOptions" Visibility="Collapsed" Margin="0,0,0,3">
-                    <c:CopyableText x:Name="SmartPromptCount" Style="{StaticResource Caption}" Margin="0,0,8,0" />
-                    <Button x:Name="UndoSmartPrompt" Style="{StaticResource WorkspaceButton}" Content="撤回提示"
-                            ToolTip="Backspace 或 Ctrl+Z" Click="UndoSmartPrompt_Click" />
-                    <Button x:Name="ClearSmartPrompt" Style="{StaticResource WorkspaceButton}" Content="清除提示"
-                            ToolTip="Esc" Click="ClearSmartPrompt_Click" />
-                    <Button x:Name="AcceptSmartPrompt" Style="{StaticResource WorkspaceButton}" Content="采纳轮廓"
-                            ToolTip="Enter" Click="AcceptSmartPrompt_Click" />
-                </WrapPanel>
-                <WrapPanel x:Name="PredictOptions" Visibility="Collapsed" Margin="0,0,0,3">
-                    <c:CopyableText x:Name="ModelStatus" Style="{StaticResource Caption}" Margin="0,0,12,0" />
-                    <c:CopyableText Text="置信度" VerticalAlignment="Center" />
-                    <TextBox x:Name="PredictionConfidence" Text="0.25" Width="54" AutomationProperties.Name="模型置信度" />
-                    <CheckBox x:Name="AutoPredict" Content="切图预标注" IsChecked="True" />
-                    <CheckBox x:Name="UseCurrentCategory" Content="用当前类别" Click="UseCurrentCategory_Changed" />
-                    <Button x:Name="PredictAll" Style="{StaticResource WorkspaceButton}" Content="全部采纳" Click="PredictAll_Click" />
-                    <Button x:Name="ClearPredictions" Style="{StaticResource WorkspaceButton}" Content="清除候选" Click="ClearPredictions_Click" />
-                    <Button x:Name="BatchPredict" Style="{StaticResource WorkspaceButton}" Content="整批预标注" Click="BatchPredict_Click"
-                            ToolTip="用当前 YOLO 模型和置信度扫描整个数据集，候选进入待审队列。" />
-                </WrapPanel>
-                <WrapPanel x:Name="BatchReviewOptions" Visibility="Collapsed" Margin="0,0,0,3">
-                    <c:CopyableText x:Name="BatchReviewSummary" Style="{StaticResource Caption}" Margin="0,0,8,0" />
-                    <Button x:Name="NextBatchReview" Style="{StaticResource WorkspaceButton}" Content="下一张待审"
-                            Click="NextBatchReview_Click" />
-                    <Button x:Name="FinishBatchReview" Style="{StaticResource WorkspaceButton}" Content="完成并下一张"
-                            Click="FinishBatchReview_Click" />
-                </WrapPanel>
-                <DockPanel>
-                    <c:CopyableText x:Name="ZoomValue" DockPanel.Dock="Right" Foreground="#536777" Margin="10,0,0,0" />
-                    <c:CopyableText x:Name="CursorValue" DockPanel.Dock="Right" Foreground="#536777" Margin="10,0,0,0" />
-                    <c:CopyableText x:Name="FileStatus" Style="{StaticResource Caption}" />
-                </DockPanel>
-                <c:CopyableText x:Name="Notice" Foreground="#536777" TextWrapping="Wrap" MaxHeight="74"
-                                VerticalScrollBarVisibility="Auto" />
-            </StackPanel>
+            <!-- 工具参数、加载进度共用固定区域，不能改变画布尺寸。 -->
+            <Grid Height="52">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" MinWidth="210" MaxWidth="450"/>
+                    <ColumnDefinition Width="2.35*"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center">
+                    <DockPanel Height="21">
+                        <c:CopyableText x:Name="ZoomValue" DockPanel.Dock="Right" Foreground="#536777" Margin="10,0,0,0" />
+                        <c:CopyableText x:Name="CursorValue" DockPanel.Dock="Right" Foreground="#536777" Margin="10,0,0,0" />
+                        <c:CopyableText x:Name="FileStatus" ToolTipService.InitialShowDelay="200" Style="{StaticResource Caption}" />
+                    </DockPanel>
+                    <c:CopyableText x:Name="Notice" Foreground="#536777" TextWrapping="NoWrap" Height="21"
+                                    ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                </StackPanel>
+                <Grid Grid.Column="1" Margin="10,0,0,0">
+                    <ScrollViewer x:Name="ToolStripScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal" x:Name="SmartOptions" Visibility="Collapsed" Margin="0,0,6,0">
+                                <c:CopyableText x:Name="SmartModelName" MaxWidth="165" Style="{StaticResource Caption}" Margin="0,0,12,0" />
+                                <CheckBox x:Name="SmartMultiPrompt" Content="多点修正" Click="SmartMultiPrompt_Click"
+                                          ToolTip="左键加前景点，右键加背景点，Enter 采纳。" />
+                                <CheckBox x:Name="SmallTarget" Content="小目标细化" Click="SmallTarget_Click"
+                                          ToolTip="在鼠标周围编码局部图像，并细化边缘清楚的小目标。" />
+                                <StackPanel Orientation="Horizontal">
+                                    <StackPanel.Style>
+                                        <Style TargetType="StackPanel">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsChecked, ElementName=SmallTarget}" Value="True">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </StackPanel.Style>
+                                    <ComboBox x:Name="ContourOffsetMode" SelectedIndex="0" SelectionChanged="ContourOffset_Changed"
+                                              AutomationProperties.Name="小目标轮廓偏移方向">
+                                        <ComboBoxItem Content="原轮廓" />
+                                        <ComboBoxItem Content="外扩" />
+                                        <ComboBoxItem Content="内缩" />
+                                    </ComboBox>
+                                    <TextBox x:Name="ContourOffsetPixels" Text="1" Width="52" TextChanged="ContourOffset_Changed"
+                                             AutomationProperties.Name="小目标轮廓偏移像素数" ToolTip="输入原图的整数像素数" />
+                                    <c:CopyableText Text="原图 px" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" x:Name="SmartPromptOptions" Visibility="Collapsed" Margin="0,0,6,0">
+                                <c:CopyableText x:Name="SmartPromptCount" Style="{StaticResource Caption}" Margin="0,0,8,0" />
+                                <Button x:Name="UndoSmartPrompt" Style="{StaticResource WorkspaceButton}" Content="撤回提示"
+                                        ToolTip="Backspace 或 Ctrl+Z" Click="UndoSmartPrompt_Click" />
+                                <Button x:Name="ClearSmartPrompt" Style="{StaticResource WorkspaceButton}" Content="清除提示"
+                                        ToolTip="Esc" Click="ClearSmartPrompt_Click" />
+                                <Button x:Name="AcceptSmartPrompt" Style="{StaticResource WorkspaceButton}" Content="采纳轮廓"
+                                        ToolTip="Enter" Click="AcceptSmartPrompt_Click" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" x:Name="PredictOptions" Visibility="Collapsed" Margin="0,0,6,0">
+                                <c:CopyableText x:Name="ModelStatus" MaxWidth="204" Style="{StaticResource Caption}" Margin="0,0,12,0" />
+                                <c:CopyableText Text="置信度" VerticalAlignment="Center" />
+                                <TextBox x:Name="PredictionConfidence" Text="0.25" Width="54" AutomationProperties.Name="模型置信度" />
+                                <CheckBox x:Name="AutoPredict" Content="切图预标注" IsChecked="True" />
+                                <CheckBox x:Name="UseCurrentCategory" Content="用当前类别" Click="UseCurrentCategory_Changed" />
+                                <Button x:Name="PredictAll" Style="{StaticResource WorkspaceButton}" Content="全部采纳" Click="PredictAll_Click" />
+                                <Button x:Name="ClearPredictions" Style="{StaticResource WorkspaceButton}" Content="清除候选" Click="ClearPredictions_Click" />
+                                <Button x:Name="BatchPredict" Style="{StaticResource WorkspaceButton}" Content="整批预标注" Click="BatchPredict_Click"
+                                        ToolTip="推理整个数据集并更新缓存。要续做历史任务，请先在模型菜单恢复上次预标注。" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" x:Name="BatchReviewOptions" Visibility="Collapsed" Margin="0,0,6,0">
+                                <c:CopyableText x:Name="BatchReviewSummary" Style="{StaticResource Caption}" Margin="0,0,8,0" />
+                                <Button x:Name="NextBatchReview" Style="{StaticResource WorkspaceButton}" Content="下一张待审"
+                                        Click="NextBatchReview_Click" />
+                                <Button x:Name="FinishBatchReview" Style="{StaticResource WorkspaceButton}" Content="完成并下一张"
+                                        Click="FinishBatchReview_Click" />
+                            </StackPanel>
+                        </StackPanel>
+                    </ScrollViewer>
+                    <DockPanel x:Name="DatasetOperationPanel" Visibility="Collapsed" VerticalAlignment="Center" Background="White">
+                        <Button x:Name="CancelDatasetOperation" DockPanel.Dock="Right" Style="{StaticResource WorkspaceButton}"
+                                Content="取消" Click="CancelDatasetOperation_Click" />
+                        <ProgressBar x:Name="DatasetOperationProgress" DockPanel.Dock="Left" Width="100" Height="6"
+                                     Margin="0,0,8,0" AutomationProperties.Name="数据操作进度" />
+                        <c:CopyableText x:Name="DatasetOperationStage" Style="{StaticResource Caption}" />
+                    </DockPanel>
+                    <DockPanel x:Name="ModelLoadingPanel" Visibility="Collapsed" VerticalAlignment="Center" Background="White">
+                        <Button x:Name="CancelModelLoad" DockPanel.Dock="Right" Style="{StaticResource WorkspaceButton}"
+                                Content="取消加载" Click="CancelModelLoad_Click" />
+                        <ProgressBar DockPanel.Dock="Left" Width="75" Height="5" IsIndeterminate="True" Margin="0,0,8,0"
+                                     AutomationProperties.Name="模型加载进度" />
+                        <c:CopyableText x:Name="ModelLoadingStage" Style="{StaticResource Caption}" />
+                    </DockPanel>
+                </Grid>
+            </Grid>
         </Border>
     </Grid>
 </UserControl>

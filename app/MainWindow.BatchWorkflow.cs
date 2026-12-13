@@ -7,7 +7,7 @@ namespace DataEnhance;
 internal sealed record BatchFailure(string Image, string Name, string Reason, int PartialOutputs);
 internal sealed record TrialSample(int Index, string Name, string Image, string Label, string OutImages, string OutLabels);
 internal sealed record BatchReport(string Summary, string Task, bool Degrees, string OutImages, string OutLabels, string Log,
-                                  IReadOnlyList<BatchFailure> Failures, IReadOnlyList<TrialSample> Samples);
+                                  IReadOnlyList<BatchFailure> Failures, IReadOnlyList<TrialSample> Samples, string Classes = "", bool AngleOutput = false);
 
 public sealed partial class MainWindow
 {
@@ -32,7 +32,11 @@ public sealed partial class MainWindow
             skipped = all.Count - files.Count;
         }
         if (mode == BatchMode.Trial)
-            files = files.Take(3).ToList();
+        {
+            if (selected != null && (selected.Count is < 1 or > 3 || selected.Any(f => !files.Contains(f,StringComparer.OrdinalIgnoreCase))))
+                throw new ArgumentException("请选择输入范围内符合空图规则的 1～3 张图像。");
+            files = selected?.ToList() ?? files.Take(3).ToList();
+        }
 
         // 子集仍使用整套输入的名称关系，避免试跑或重试误配同名的扁平标签。
         var complete = mode == BatchMode.Retry ? all.Union(files, StringComparer.OrdinalIgnoreCase).ToList() : all;
@@ -69,13 +73,27 @@ public sealed partial class MainWindow
             string outImages = "", outLabels = "";
             if (inputs.Files.Count > 0)
             {
-                if (mode == BatchMode.Full &&
-                    await Task.Run(() => CheckDatasetAnnotationTypes(a, inputs.Files, inputs.StemCounts)))
-                    Append("提示：" + FourPointNotice, true);
+                _status.Text = "检查标注类型、图像尺寸、位深和内存预算…";
+                // 两项检查只读取任务快照。等待两项结束后才允许确认和创建输出。
+                var annotations = mode == BatchMode.Full
+                    ? Task.Run(() => CheckDatasetAnnotationTypes(a, inputs.Files, inputs.StemCounts))
+                    : Task.FromResult(false);
+                var inspection = Task.Run(() => BatchResources.Inspect(inputs.Files, a, () => _stopping || annotations.IsFaulted));
+                await Task.WhenAll(annotations, inspection);
                 if (_stopping)
                 {
                     Append(_status.Text = "已停止", true);
                     return;
+                }
+                if (await annotations) Append("提示：" + FourPointNotice, true);
+                var resources = await inspection;
+                if (resources.Lossy.Count > 0)
+                {
+                    foreach (var path in resources.Lossy) Append("位深风险 " + path);
+                    if (MessageBox.Show(this, $"共 {resources.Lossy.Count} 张高位深或位深未知的图像，将按 8 位 BGR 处理，可能损失精度。完整列表见日志。\n" +
+                        string.Join("\n", resources.Lossy.Take(5)) + "\n是否继续？", "确认位深转换",
+                        MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+                    { _status.Text = "已取消位深转换"; return; }
                 }
                 string prefix = mode switch { BatchMode.Trial => "trial", BatchMode.Retry => "retry", _ => "run" };
                 string name = $"{prefix}_{DateTime.Now:yyyyMMdd_HHmmss}_{Guid.NewGuid():N}";
@@ -86,7 +104,7 @@ public sealed partial class MainWindow
                 Directory.CreateDirectory(outLabels);
                 Append($"图像输出：{outImages}");
                 Append($"标签输出：{outLabels}");
-                result = await RunImageBatches(a, inputs, mode);
+                result = await RunImageBatches(a, inputs, mode, resources);
             }
 
             if (!_stopping)
@@ -104,7 +122,9 @@ public sealed partial class MainWindow
 
             var failures = result.Failures.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase).ToArray();
             report = new(summary, a["task"], a["degrees"] == "1", outImages, outLabels, _currentLog!,
-                         failures, result.Samples.OrderBy(sample => sample.Index).ToArray());
+                         failures, result.Samples.OrderBy(sample => sample.Index).ToArray(),
+                page.SourceClasses, a["angleOutput"]=="1");
+            WorkspaceHistory.Current.Record(summary + "  " + outImages);
             page.Reports[a["task"]] = report;
             if (retry == null)
                 page.Retry[a["task"]] = new(snapshot, failures.ToDictionary(item => item.Image, StringComparer.OrdinalIgnoreCase));
@@ -124,7 +144,7 @@ public sealed partial class MainWindow
         }
         finally
         {
-            EndLoggedRun();
+            await EndLoggedRun();
         }
         if (mode == BatchMode.Trial && report != null && !_stopping &&
             _tabs.SelectedItem is System.Windows.Controls.TabItem tab && Equals(tab.Tag, op))

@@ -5,14 +5,16 @@ namespace DataEnhance;
 
 public sealed partial class MainWindow
 {
-    private double? _logHeight, _previewHeight;
+    private double? _logHeight;
 
     private void UpdateWorkspaceLayout()
     {
         bool annotating = ReferenceEquals(_tabs.SelectedItem, _annotationTab);
         bool splitting = ReferenceEquals(_tabs.SelectedItem, _splitTab);
         // 划分页有自己的进度区。切到划分页浏览时，正在运行的裁切或增强仍可从底栏停止。
-        _processingPanel.Visibility = !annotating && (!splitting || _busy) ? Visibility.Visible : Visibility.Collapsed;
+        bool previewing = _tabs.SelectedItem is System.Windows.Controls.TabItem { Tag: "preview" };
+        _processingPanel.Visibility = !annotating && (_busy || (!splitting && (!previewing || _currentLog != null)))
+            ? Visibility.Visible : Visibility.Collapsed;
     }
 
     // 布局值使用 WPF 逻辑像素。拖动结果随窗口高度重新限制，以保持操作区可见。
@@ -23,11 +25,7 @@ public sealed partial class MainWindow
         _log.Height = _logHeight.HasValue
             ? Math.Clamp(_logHeight.Value, 48, Math.Max(48, ActualHeight * .42))
             : Math.Clamp(ActualHeight * .14, 52, 150);
-        _title.FontSize = ActualHeight < 650 ? 18 : 22;
-        if (_previewFrame != null)
-            _previewFrame.Height = _previewHeight.HasValue
-                ? Math.Clamp(_previewHeight.Value, 100, Math.Max(100, ActualHeight * .9))
-                : Math.Clamp(ActualHeight * .42, 140, 540);
+        _tabs.Tag = ActualWidth < 1020 ? "compact" : "full";
     }
 
     private void ResizeLog_DragDelta(object sender, DragDeltaEventArgs e)
@@ -37,10 +35,4 @@ public sealed partial class MainWindow
         _logHeight = _log.Height;
     }
 
-    private void ResizePreview_DragDelta(object sender, DragDeltaEventArgs e)
-    {
-        _previewHeight = _previewFrame.Height + e.VerticalChange;
-        ApplyResponsiveLayout();
-        _previewHeight = _previewFrame.Height;
-    }
 }

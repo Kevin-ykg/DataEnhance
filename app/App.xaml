@@ -1,6 +1,6 @@
 <Application x:Class="DataEnhance.App" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:c="clr-namespace:DataEnhance.Controls">
   <Application.Resources>
-    <SolidColorBrush x:Key="Blue" Color="#0066CC"/>
+    <SolidColorBrush x:Key="Blue" Color="#195FDB"/>
     <ContextMenu x:Key="CaptionMenu" x:Shared="False">
       <MenuItem Header="复制文字" Click="CopyCaption_Click"/>
     </ContextMenu>
@@ -9,7 +9,10 @@
       <Setter Property="Background" Value="{StaticResource Blue}"/>
       <Setter Property="Foreground" Value="White"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
-      <Setter Property="Padding" Value="14,7"/>
+      <Setter Property="Padding" Value="12,6"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Margin" Value="3"/>
       <Setter Property="MinHeight" Value="30"/>
       <Setter Property="Template">
@@ -19,7 +22,9 @@
           </Border>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bg" Property="Opacity" Value=".84"/></Trigger>
-            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Bg" Property="Background" Value="#CCCCCC"/><Setter Property="Foreground" Value="#737373"/></Trigger>
+            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Bg" Property="Opacity" Value=".62"/></Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Bg" Property="BorderBrush" Value="#69A8FF"/></Trigger>
+            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Bg" Property="Background" Value="#E9EEF5"/><Setter Property="Foreground" Value="#738398"/></Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate></Setter.Value>
       </Setter>
@@ -65,7 +70,7 @@
       </Setter>
     </Style>
     <Style TargetType="GroupBox">
-      <Setter Property="Foreground" Value="#0066CC"/>
+      <Setter Property="Foreground" Value="#195FDB"/>
       <Setter Property="BorderBrush" Value="#CBD2DA"/>
       <Setter Property="FontWeight" Value="SemiBold"/>
       <Setter Property="Padding" Value="8"/>
@@ -79,6 +84,107 @@
     </Style>
     <Style TargetType="CheckBox"><Setter Property="Margin" Value="6,6"/><Setter Property="Foreground" Value="#333333"/><Setter Property="VerticalAlignment" Value="Center"/><Setter Property="ContextMenu" Value="{StaticResource CaptionMenu}"/></Style>
     <Style TargetType="TabItem"><Setter Property="FontSize" Value="14"/><Setter Property="Padding" Value="13,8"/><Setter Property="Foreground" Value="#244564"/><Setter Property="ContextMenu" Value="{StaticResource CaptionMenu}"/></Style>
-    <Style TargetType="ComboBox"><Setter Property="Padding" Value="8,4"/><Setter Property="Margin" Value="4"/></Style>
+    <Style TargetType="ScrollBar">
+      <Setter Property="Background" Value="#F0F4F9"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ScrollBar">
+            <Grid Background="{TemplateBinding Background}">
+              <Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="{TemplateBinding Orientation}">
+                <Track.DecreaseRepeatButton>
+                  <RepeatButton x:Name="Dec" Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False"/>
+                </Track.DecreaseRepeatButton>
+                <Track.Thumb>
+                  <Thumb>
+                    <Thumb.Template>
+                      <ControlTemplate TargetType="Thumb">
+                        <Border x:Name="Grip" CornerRadius="4" Background="#AFBFD2" Margin="3"/>
+                        <ControlTemplate.Triggers>
+                          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Grip" Property="Background" Value="#718DAC"/></Trigger>
+                          <Trigger Property="IsDragging" Value="True"><Setter TargetName="Grip" Property="Background" Value="#356AC2"/></Trigger>
+                        </ControlTemplate.Triggers>
+                      </ControlTemplate>
+                    </Thumb.Template>
+                  </Thumb>
+                </Track.Thumb>
+                <Track.IncreaseRepeatButton>
+                  <RepeatButton x:Name="Inc" Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False"/>
+                </Track.IncreaseRepeatButton>
+              </Track>
+            </Grid>
+            <ControlTemplate.Triggers>
+              <Trigger Property="Orientation" Value="Horizontal">
+                <Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False"/>
+                <Setter TargetName="Dec" Property="Command" Value="ScrollBar.PageLeftCommand"/>
+                <Setter TargetName="Inc" Property="Command" Value="ScrollBar.PageRightCommand"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+      <Style.Triggers>
+        <Trigger Property="Orientation" Value="Vertical"><Setter Property="Width" Value="14"/></Trigger>
+        <Trigger Property="Orientation" Value="Horizontal"><Setter Property="Height" Value="14"/></Trigger>
+      </Style.Triggers>
+    </Style>
+    <Style TargetType="DataGrid">
+      <Setter Property="RowHeight" Value="30"/><Setter Property="ColumnHeaderHeight" Value="32"/>
+      <Setter Property="BorderBrush" Value="#D5DFEB"/><Setter Property="AlternatingRowBackground" Value="#F6F9FE"/>
+      <Setter Property="GridLinesVisibility" Value="Horizontal"/><Setter Property="HorizontalGridLinesBrush" Value="#E8EDF4"/>
+    </Style>
+    <Style TargetType="ListBoxItem">
+      <Setter Property="Padding" Value="5,3"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Foreground" Value="#213B57"/>
+    </Style>
+    <Style TargetType="ComboBox">
+      <Setter Property="MinHeight" Value="30"/>
+      <Setter Property="BorderBrush" Value="#BACBE0"/>
+      <Setter Property="Background" Value="White"/>
+      <Setter Property="Foreground" Value="#213B57"/>
+      <Setter Property="Padding" Value="8,4"/>
+      <Setter Property="Margin" Value="4"/>
+      <Style.Triggers>
+        <Trigger Property="IsEditable" Value="False">
+          <Setter Property="Template">
+            <Setter.Value>
+              <ControlTemplate TargetType="ComboBox">
+                <Grid>
+                  <ToggleButton Focusable="False" ClickMode="Press" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                    <ToggleButton.Template>
+                      <ControlTemplate TargetType="ToggleButton">
+                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="1" CornerRadius="4">
+                          <Path Data="M 0,0 L 4,4 8,0" Stroke="#4A6580" StrokeThickness="1.5" StrokeLineJoin="Round"
+                                HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                        </Border>
+                      </ControlTemplate>
+                    </ToggleButton.Template>
+                  </ToggleButton>
+                  <ContentPresenter Margin="9,4,28,4" VerticalAlignment="Center" IsHitTestVisible="False"
+                      Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                      ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}" ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"/>
+                  <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" AllowsTransparency="True">
+                    <Border Background="White" Margin="0,2" Padding="2" CornerRadius="5" BorderBrush="#B9CBE2" BorderThickness="1"
+                            MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"
+                            MaxHeight="{TemplateBinding MaxDropDownHeight}">
+                      <ScrollViewer CanContentScroll="True" VerticalScrollBarVisibility="Auto">
+                        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
+                      </ScrollViewer>
+                    </Border>
+                  </Popup>
+                </Grid>
+                <ControlTemplate.Triggers>
+                  <Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="#76A2E0"/></Trigger>
+                  <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="#195FDB"/></Trigger>
+                  <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".6"/></Trigger>
+                </ControlTemplate.Triggers>
+              </ControlTemplate>
+            </Setter.Value>
+          </Setter>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
   </Application.Resources>
 </Application>

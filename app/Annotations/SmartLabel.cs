@@ -12,11 +12,12 @@ internal sealed class SmartLabel
     private sealed record Request(PointPromptModel Model, BitmapSource Image, AnnotationTask Task, Point Target,
                                   bool SmallTarget, int Offset, SamPrompt[]? Prompts = null);
 
-    private readonly DispatcherTimer _settle = new() { Interval = TimeSpan.FromMilliseconds(140) };
+    private readonly DispatcherTimer _settle = new() { Interval = TimeSpan.FromMilliseconds(95) };
     private Request? _latest;
     private bool _ready, _running;
     private Point[]? _proposal;
     internal PointPromptModel? Model { get; private set; }
+    internal string Timing { get; private set; } = "";
     internal Point[]? CurrentProposal => _proposal;
     internal event Action<Point[]?>? ProposalChanged;
     internal event Action<string>? Failed;
@@ -110,6 +111,7 @@ internal sealed class SmartLabel
             }
             if (!ReferenceEquals(_latest, request))
                 return;
+            Timing = "局部像素轮廓";
             // 稳定的高对比度小目标可直接用源像素提取。其余目标交给局部或整图的点提示模型。
             if (result.Shape == null && !result.Removed)
             {
@@ -119,7 +121,11 @@ internal sealed class SmartLabel
                 if (!ReferenceEquals(_latest, request))
                     return;
                 if (mask != null)
+                {
+                    var timer = System.Diagnostics.Stopwatch.StartNew();
                     result = await Trace(request, mask.Region, mask, null);
+                    Timing = $"编码 {request.Model.EncodeMs:F1} ms（0 表示特征命中） · 解码 {request.Model.DecodeMs:F1} ms · 轮廓 {timer.Elapsed.TotalMilliseconds:F1} ms";
+                }
             }
             // 每次只跑一个请求。鼠标移动、切图或换模型后，旧结果不进入画布。
             if (ReferenceEquals(_latest, request))
@@ -189,9 +195,11 @@ internal sealed class SmartLabel
             else if (mask != null)
             {
                 // 掩码存为 float32 小端值，worker 将点所在的掩码区域换成轮廓。
-                var bytes = new byte[mask.Logits.Length * sizeof(float)];
-                Buffer.BlockCopy(mask.Logits, 0, bytes, 0, bytes.Length);
-                await File.WriteAllBytesAsync(path, bytes);
+                await Task.Run(() =>
+                {
+                    using var stream = File.Create(path);
+                    stream.Write(System.Runtime.InteropServices.MemoryMarshal.AsBytes(mask.Logits.AsSpan()));
+                });
                 args["mask"] = path;
                 args["maskWidth"] = Format(mask.Width);
                 args["maskHeight"] = Format(mask.Height);

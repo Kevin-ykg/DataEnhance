@@ -123,10 +123,13 @@ internal sealed class AnnotationDataset
         if (File.Exists(labels))
             throw new IOException("标签目录指向了文件。");
         // 图像和标签按相对目录配对，保留 train/val 等层级，避免同名文件在不同子目录间串用。
+        var stems = options.Recursive && isDirectory
+            ? files.CountBy(f => Path.GetFileNameWithoutExtension(f), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(StringComparer.OrdinalIgnoreCase) : null;
         var images = files.Select((path, index) =>
         {
             string relative = Path.GetRelativePath(root, path);
-            string label = Path.Combine(labels, Path.ChangeExtension(relative, ".txt"));
+            string label = DatasetFiles.ResolveLabel(root, labels, path, stems);
             return new AnnotationImage(path, label, relative, index);
         }).ToArray();
         return new(root, labels, images);
@@ -210,7 +213,7 @@ internal sealed class AnnotationDataset
         catch (Exception ex) { throw new AnnotationClassFileException(snapshot.Path, $"类别文件无效：{snapshot.Path}\n{ex.Message}", ex); }
     }
 
-    private static Dictionary<int, string> ReadTextClasses(string text)
+    internal static Dictionary<int, string> ReadTextClasses(string text)
     {
         using var reader = new StringReader(text);
         var classes = new Dictionary<int, string>();

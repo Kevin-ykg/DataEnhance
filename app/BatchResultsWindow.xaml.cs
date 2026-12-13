@@ -18,12 +18,14 @@ public partial class BatchResultsWindow : Window
         _report = report;
         _selectForRetry = selectForRetry;
         InitializeComponent();
+        LinkViews();
         Summary.Text = report.Summary;
         Failures.ItemsSource = report.Failures;
         Failed.Header = $"失败项 · {report.Failures.Count}";
         Comparison.Visibility = report.Samples.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         ReportTabs.SelectedItem = report.Samples.Count > 0 ? Comparison : Failed;
         Samples.ItemsSource = report.Samples;
+        if (report.OutLabels.Length == 0) OpenImages.Content = "打开输出目录";
         OpenImages.IsEnabled = report.OutImages.Length > 0;
         OpenImages.ToolTip = report.OutImages;
         OpenLabels.IsEnabled = report.OutLabels.Length > 0;
@@ -37,6 +39,47 @@ public partial class BatchResultsWindow : Window
                 Samples.SelectedIndex = 0;
         };
         Closed += (_, _) => _closed = true;
+    }
+
+    private void LinkViews()
+    {
+        var zoom = new System.Windows.Media.ScaleTransform();
+        var pan = new System.Windows.Media.TranslateTransform();
+        var transform = new System.Windows.Media.TransformGroup { Children = { zoom, pan } };
+        Point origin = default;
+        foreach (var image in new[] { SourceImage, OutputImage })
+        {
+            image.RenderTransformOrigin = new(.5, .5);
+            image.RenderTransform = transform;
+            var frame = (Border)image.Parent;
+            frame.ClipToBounds = true;
+            frame.ToolTip = "滚轮同步缩放 · 左键拖动 · 双击还原";
+            frame.MouseWheel += (_, e) =>
+            {
+                double factor = Math.Clamp(zoom.ScaleX * (e.Delta > 0 ? 1.2 : 1/1.2), 1, 16) / zoom.ScaleX;
+                var p = e.GetPosition(frame);
+                pan.X = (pan.X - p.X + frame.ActualWidth/2) * factor + p.X - frame.ActualWidth/2;
+                pan.Y = (pan.Y - p.Y + frame.ActualHeight/2) * factor + p.Y - frame.ActualHeight/2;
+                zoom.ScaleX = zoom.ScaleY = zoom.ScaleX * factor;
+                if (zoom.ScaleX <= 1) pan.X = pan.Y = 0;
+                e.Handled = true;
+            };
+            frame.MouseLeftButtonDown += (_, e) =>
+            {
+                if (e.ClickCount == 2) { zoom.ScaleX = zoom.ScaleY = 1; pan.X = pan.Y = 0; return; }
+                origin = e.GetPosition(frame);
+                frame.CaptureMouse();
+            };
+            frame.MouseMove += (_, e) =>
+            {
+                if (!frame.IsMouseCaptured) return;
+                var p = e.GetPosition(frame);
+                pan.X += p.X - origin.X;
+                pan.Y += p.Y - origin.Y;
+                origin = p;
+            };
+            frame.MouseLeftButtonUp += (_, _) => frame.ReleaseMouseCapture();
+        }
     }
 
     private void Failure_Changed(object sender, SelectionChangedEventArgs e)

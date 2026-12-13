@@ -42,6 +42,21 @@ internal static class DatasetFiles
     }
     internal static bool Overlaps(string a, string b) => ContainsPath(a, b) || ContainsPath(b, a);
     // 即使目标尚未创建，也要检查现有父目录是否通过联接或符号链接指向其他位置。
+    // 相对路径优先。递归数据仅在图像名全局唯一时兼容扁平标签目录。
+    internal static string ResolveLabel(string images, string labels, string image, IReadOnlyDictionary<string, int>? stemCounts)
+    {
+        string relative = Path.GetDirectoryName(Path.GetRelativePath(images, image)) ?? "";
+        string stem = Path.GetFileNameWithoutExtension(image);
+        string label = Path.Combine(labels, relative, stem + ".txt");
+        if (stemCounts != null && relative.Length > 0 && !File.Exists(label))
+        {
+            string flat = Path.Combine(labels, stem + ".txt");
+            if (File.Exists(flat) && stemCounts.GetValueOrDefault(stem) == 1)
+                label = flat;
+        }
+        return label;
+    }
+
     internal static void RequirePlainPath(string path, HashSet<string>? checkedDirectories = null)
     {
         string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));

@@ -85,6 +85,8 @@ internal sealed record YoloAnnotationFile(AnnotationFileSnapshot Snapshot, Annot
         if (!AnnotationGeometry.HasArea(points) ||
             (options.Task == AnnotationTask.Obb && !AnnotationGeometry.IsConvexQuad(points)))
             throw new DegenerateAnnotationException("轮廓退化或旋转框的顶点无效。");
+        if (options.Task == AnnotationTask.Seg && !AnnotationGeometry.IsSimplePolygon(points))
+            throw new FormatException("分割轮廓自交或含重合边。");
         return new((int)id, points, angles, string.Join(" ", fields, 1, count));
     }
 

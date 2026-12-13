@@ -1,7 +1,8 @@
-﻿param([ValidateSet('Debug','Release')][string]$Configuration = 'Release', [string]$CocoFixture, [switch]$SamPrompts)
+param([ValidateSet('Debug','Release')][string]$Configuration = 'Release', [string]$CocoFixture, [switch]$SamPrompts)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $run = Join-Path $PSScriptRoot ('run_annotation_' + (Get-Date -Format 'yyyyMMdd_HHmmss_fff'))
+$env:DATAENHANCE_USER_DIR = Join-Path $run 'user'
 $app = Join-Path $root "artifacts\app\$Configuration\DataEnhance.exe"
 if (!(Test-Path -LiteralPath $app)) { throw 'Build DataEnhance before running this test.' }
 
@@ -9,6 +10,8 @@ Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type -Namespace AnnotationSmoke -Name Mouse -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
 [System.Runtime.InteropServices.DllImport("user32.dll")]
 static extern IntPtr GetForegroundWindow();
 [System.Runtime.InteropServices.DllImport("user32.dll")]
@@ -232,7 +235,10 @@ try {
     Edit $window '类别 ID' '7'
     Edit $window '类别名称' '凹陷'
     Click $window '保存类别'
-    $null = Await { (Get-Content -LiteralPath $classInfo -Raw | ConvertFrom-Json).class_ids -contains 7 } 'added class'
+    # 等待保存回调收起表单再读文件，避免轮询占用正在原子替换的类别表。
+    $null = Await {
+        $classes.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Current.ExpandCollapseState -eq 'Collapsed'
+    } 'added class'
     $classData = Get-Content -LiteralPath $classInfo -Raw | ConvertFrom-Json
     Assert ($classData.class_names[0] -eq '划痕' -and $classData.class_names[1] -eq '凹陷' -and
             $classData.source -eq 'test') 'class IDs and existing metadata'
@@ -245,7 +251,16 @@ try {
     if ($switch.Current.ToggleState -ne [Windows.Automation.ToggleState]::On) { $switch.Toggle() }
     $null = Await { $switch.Current.ToggleState -eq [Windows.Automation.ToggleState]::On } 'autosave enabled'
     Click $window '下一张图像'
-    $null = Await { (Get-Content -LiteralPath $detLabel) -ne ($detRow -join ' ') } 'autosave after moving object'
+    # 先等待 UI 完成切图。轮询 TXT 会持有不共享删除的文件句柄，干扰原子替换。
+    $null = Await {
+        $dialog = Find $window '保存图像标注' ([Windows.Automation.ControlType]::Window)
+        if ($dialog) {
+            $text = $dialog.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) |
+                ForEach-Object { $_.Current.Name }
+            throw "Unexpected autosave prompt: $text"
+        }
+        $info.Current.Name.Contains('02-背景.png')
+    } 'autosave after moving object'
     $moved = (Get-Content -LiteralPath $detLabel).Split()
     $dx = ([double]$moved[1] - [double]$detRow[1]) * 480
     $dy = ([double]$moved[2] - [double]$detRow[2]) * 320
@@ -337,6 +352,11 @@ try {
     $tile = Find $window '图像裁切' ([Windows.Automation.ControlType]::TabItem)
     $tile.GetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern).Select()
     Click $window '使用当前标注数据'
+    $scope = Await { Find $window '确认处理范围' } 'single image scope warning'
+    $yes = $scope.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,'6'))
+    Assert ($yes.Current.NativeWindowHandle -ne 0) 'scope confirmation button missing'
+    $null=[AnnotationSmoke.Mouse]::SendMessage($yes.Current.NativeWindowHandle,0xF5,0,0)
+    Start-Sleep -Milliseconds 200
     $source = Find $window '原始图像目录' ([Windows.Automation.ControlType]::Edit)
     $labels = Find $window '原始标签目录' ([Windows.Automation.ControlType]::Edit)
     Assert ($source.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq

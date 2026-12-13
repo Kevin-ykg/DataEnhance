@@ -198,16 +198,24 @@ Assert ($records.Count -eq $tile.Count + $aug.Count + 3 -and $split.SkippedUnlab
 Assert ((Get-FileHash -LiteralPath $manifest).Hash -eq
     (Get-FileHash -LiteralPath (Join-Path $duplicate.Directory 'split-manifest.jsonl')).Hash) 'Repeated seed changed the manifest.'
 Groups-DoNotCross $records
+$settings.OriginalsOnly=$true
+$strict=$splitApi.Invoke($null,$splitArgs)
+$clean=@(Get-Content -LiteralPath (Join-Path $strict.Directory 'split-manifest.jsonl') | ConvertFrom-Json)
+Groups-DoNotCross $clean
+$summaryStrict=Get-Content -LiteralPath (Join-Path $strict.Directory 'split-summary.json') -Raw | ConvertFrom-Json
+Assert (@($clean | Where-Object {$_.split -eq 'val' -and $_.origin.operation -ne 'original'}).Count -eq 0 -and
+    $strict.ValidationImages -eq 1 -and $summaryStrict.excluded+$clean.Count -eq $records.Count) 'Strict validation did not isolate originals.'
+Write-Host "ORIGINALS ONLY: $($strict.TrainImages)/$($strict.ValidationImages), excluded $($summaryStrict.excluded)"
 foreach ($family in ($records | Group-Object { $_.origin.originalSha256 })) {
     Assert ('original' -in $family.Group.origin.operation -and 'tile' -in $family.Group.origin.operation -and
         ('augment' -in $family.Group.origin.operation -or 'augment-copy' -in $family.Group.origin.operation)) 'An original family lost a processing stage.'
 }
 Write-Host "SPLIT PASSED: $($split.TrainImages)/$($split.ValidationImages) images, $($split.TrainGroups)/$($split.ValidationGroups) original groups."
-& $pythonPath (Join-Path $PSScriptRoot 'yolo_training_split_check.py') ($split.Directory) detect --train
+& $pythonPath (Join-Path $PSScriptRoot 'yolo_training_split_check.py') ($strict.Directory) detect --train
 Assert ($LASTEXITCODE -eq 0) 'YOLO did not train on the reviewed and split data.'
 $summary = [ordered]@{ Release=$bin; Model=$modelPath; Inputs=4; ReviewedPositives=2; ConfirmedNegatives=1; Rejected=1
     Tiles=$tile.Count; Augmented=$aug.Count; TrainImages=$split.TrainImages; ValidationImages=$split.ValidationImages
-    TrainGroups=$split.TrainGroups; ValidationGroups=$split.ValidationGroups; Seed=42; DataYaml=(Join-Path $split.Directory 'data.yaml')
+    OriginalsOnly=$summaryStrict; StrictDirectory=$strict.Directory; TrainGroups=$split.TrainGroups; ValidationGroups=$split.ValidationGroups; Seed=42; DataYaml=(Join-Path $split.Directory 'data.yaml')
     ModelSha256=(Get-FileHash -LiteralPath $modelPath).Hash; AppSha256=(Get-FileHash -LiteralPath (Join-Path $bin 'DataEnhance.dll')).Hash }
-$summary | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $run 'acceptance.json')
+$summary | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $run 'acceptance.json')
 Write-Host "RELEASE E2E PASSED: $run"

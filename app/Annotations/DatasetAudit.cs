@@ -9,7 +9,7 @@ internal sealed record DatasetAuditRecord(string Kind, string ImageName, string?
                                           string Detail, string? LineText = null, bool IsProblem = true);
 internal sealed record DatasetAuditReport(int Images, int Missing, int Empty, int NonEmpty, int Clean,
     string ImageSource, string LabelRoot, AnnotationTask Task, string? ClassPath, bool ClassesChecked,
-    IReadOnlyDictionary<string, int> PixelFormats, IReadOnlyList<DatasetAuditRecord> Records);
+    IReadOnlyDictionary<string, int> PixelFormats, IReadOnlyList<DatasetAuditRecord> Records, string Statistics);
 
 internal static class DatasetAudit
 {
@@ -47,6 +47,11 @@ internal static class DatasetAudit
             records.Add(new("类别表异常", "数据集", null, categoryPath, null, ex.Message));
         }
 
+        var classesSeen = new SortedDictionary<int, int>();
+        var sizes = new Dictionary<string,int>();
+        var density = new SortedDictionary<int,int>();
+        long objects = 0;
+        double minWidth = double.MaxValue, minHeight = double.MaxValue, maxWidth = 0, maxHeight = 0;
         int missing = 0, empty = 0, nonEmpty = 0, clean = 0, scanned = 0;
         var refresh = Stopwatch.StartNew();
         progress?.Report(new("正在扫描磁盘图像和标签", 0, inputs.Images.Length));
@@ -61,8 +66,24 @@ internal static class DatasetAudit
                 refresh.Restart();
             }
         }
+        if (Directory.Exists(options.Source) && Directory.Exists(inputs.Labels))
+        {
+            foreach (string file in Directory.EnumerateFiles(inputs.Labels, "*.txt", new EnumerationOptions
+                { RecurseSubdirectories = options.Recursive, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false }))
+            {
+                cancellation.ThrowIfCancellationRequested();
+                if (!labelPaths.Contains(file) && !string.Equals(file, categoryPath, StringComparison.OrdinalIgnoreCase)
+                    && !Path.GetFileName(file).Equals("classes.txt", StringComparison.OrdinalIgnoreCase))
+                    records.Add(new("疑似孤立标签", Path.GetRelativePath(inputs.Labels, file), null, file, null, "当前扫描范围没有对应图像。"));
+            }
+        }
+        string statistics = $"非空 {nonEmpty/(double)inputs.Images.Length:P1} · 负样本 {empty/(double)inputs.Images.Length:P1} · {objects} 个有效对象 · {classesSeen.Count} 类" +
+            (objects == 0 ? "" : $" · 外接框宽 {minWidth:F1}～{maxWidth:F1} px，高 {minHeight:F1}～{maxHeight:F1} px") +
+            "\n类别分布  " + string.Join("   ", classesSeen.Select(x => $"{x.Key} {classes?.GetValueOrDefault(x.Key)} × {x.Value}")) +
+            "\n图像尺寸  " + string.Join("   ", sizes.OrderByDescending(x=>x.Value).Select(x => $"{x.Key} × {x.Value}")) +
+            "\n每图对象数  " + string.Join("   ", density.Select(x => $"{x.Key} 个 × {x.Value} 张"));
         return new(inputs.Images.Length, missing, empty, nonEmpty, clean, Path.GetFullPath(options.Source),
-            inputs.Labels, options.Task, categoryPath, classes != null, formats, records);
+            inputs.Labels, options.Task, categoryPath, classes != null, formats, records, statistics);
 
         void InspectPair(AnnotationImage image)
         {
@@ -79,6 +100,8 @@ internal static class DatasetAudit
                 using var stream = File.OpenRead(image.Path);
                 var frame = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None).Frames[0];
                 size = new(frame.PixelWidth, frame.PixelHeight);
+                string dimensionsKey = $"{frame.PixelWidth}×{frame.PixelHeight}";
+                sizes[dimensionsKey] = sizes.GetValueOrDefault(dimensionsKey) + 1;
                 var format = frame.Format;
                 string name = $"{format} · {format.BitsPerPixel} 位/像素";
                 formats[name] = formats.GetValueOrDefault(name) + 1;
@@ -107,12 +130,14 @@ internal static class DatasetAudit
             if (string.IsNullOrWhiteSpace(labels))
             {
                 empty++;
+                density[0] = density.GetValueOrDefault(0)+1;
                 Add("空标签", image.Label, "已有空白 TXT，按 YOLO 约定表示负样本。", problem: false);
                 return;
             }
             nonEmpty++;
             using var reader = new StringReader(labels);
-            int lineNumber = 0;
+            int lineNumber = 0, valid = 0;
+            var seen = new HashSet<string>();
             bool checkEmptyName = Path.GetFileNameWithoutExtension(image.Path).EndsWith("_empty", StringComparison.OrdinalIgnoreCase);
             while (reader.ReadLine() is string line)
             {
@@ -135,9 +160,18 @@ internal static class DatasetAudit
                     var shape = YoloAnnotationFile.Parse(fields, dimensions, options);
                     if (classes != null && (!classes.TryGetValue(shape.ClassId, out string? name) || string.IsNullOrWhiteSpace(name)))
                         Add("未知类别", image.Label, $"类别 ID {shape.ClassId} 没有对应名称。", lineNumber, display);
-                    const double tolerance = 1e-6;
-                    if (shape.Vertices.Any(p => p.X < -tolerance || p.Y < -tolerance ||
-                                                p.X > dimensions.Width + tolerance || p.Y > dimensions.Height + tolerance))
+                    if (!seen.Add(string.Join(" ", fields)))
+                        Add("重复标注", image.Label, "同一标签中存在完全相同的记录。", lineNumber, display);
+                    valid++;
+                    objects++;
+                    classesSeen[shape.ClassId] = classesSeen.GetValueOrDefault(shape.ClassId) + 1;
+                    var bounds = Rect.Empty;
+                    foreach (var vertex in shape.Vertices) bounds.Union(vertex);
+                    minWidth = Math.Min(minWidth, bounds.Width); maxWidth = Math.Max(maxWidth, bounds.Width);
+                    minHeight = Math.Min(minHeight, bounds.Height); maxHeight = Math.Max(maxHeight, bounds.Height);
+                    const double tolerance = 1e-7;
+                    if (shape.Vertices.Any(p => p.X / dimensions.Width < -tolerance || p.X / dimensions.Width > 1 + tolerance ||
+                                                p.Y / dimensions.Height < -tolerance || p.Y / dimensions.Height > 1 + tolerance))
                         Add("轮廓越界", image.Label, $"目标顶点超出 {dimensions.Width} × {dimensions.Height} 的原图范围。",
                             lineNumber, display);
                 }
@@ -147,10 +181,11 @@ internal static class DatasetAudit
                 }
                 catch (FormatException ex)
                 {
-                    Add("标签格式异常", image.Label, ex.Message, lineNumber, display);
+                    Add(ex.Message.Contains("自交") ? "轮廓自交或重合" : "标签格式异常", image.Label, ex.Message, lineNumber, display);
                 }
             }
             // 每张正常的非空标签图也保留一条记录，用户可以定位文件，并确认扫描覆盖了正样本。
+            if (valid > 0) density[valid] = density.GetValueOrDefault(valid)+1;
             if (records.Count == firstRecord)
             {
                 clean++;

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<Window x:Class="DataEnhance.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:d="http://schemas.microsoft.com/expression/blend/2008" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:c="clr-namespace:DataEnhance.Controls" xmlns:a="clr-namespace:DataEnhance.Annotations" mc:Ignorable="d" d:DesignWidth="1150" d:DesignHeight="850" Title="YOLO 数据处理工具集 · Det / Seg / Obb" Icon="Assets/DataEnhance.ico" WindowStartupLocation="CenterScreen" WindowState="Maximized" FontFamily="Microsoft YaHei UI" FontSize="13" Background="#F0F3F7">
+<Window x:Class="DataEnhance.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:d="http://schemas.microsoft.com/expression/blend/2008" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:c="clr-namespace:DataEnhance.Controls" xmlns:a="clr-namespace:DataEnhance.Annotations" mc:Ignorable="d" d:DesignWidth="1150" d:DesignHeight="850" Title="YOLO 数据处理工具集 · Det / Seg / Obb · V5.0" Icon="Assets/DataEnhance.ico" WindowStartupLocation="CenterScreen" WindowState="Maximized" FontFamily="Microsoft YaHei UI" FontSize="13" Background="#F0F3F7">
     <Window.Resources>
       <ResourceDictionary>
         <ResourceDictionary.MergedDictionaries>
@@ -12,16 +12,7 @@
         </Style>
       </ResourceDictionary>
     </Window.Resources>
-    <DockPanel Margin="12,10">
-        <Border DockPanel.Dock="Top" Style="{StaticResource WorkspaceCard}" Margin="0,0,0,7" Padding="11,4">
-          <WrapPanel>
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,3,20,3">
-                <Image Source="Assets/DataEnhance.png" Width="26" Height="26" Margin="0,0,8,0" />
-                <c:CopyableText x:Name="_title" Text="YOLO 数据处理工具集" FontSize="22" FontWeight="SemiBold"
-                                Foreground="{StaticResource WorkspaceInk}" VerticalAlignment="Center" />
-            </StackPanel>
-          </WrapPanel>
-        </Border>
+    <DockPanel Margin="10,6">
         <Border x:Name="_processingPanel" DockPanel.Dock="Bottom" Style="{StaticResource WorkspaceFooter}">
           <StackPanel>
             <DockPanel>
@@ -51,6 +42,7 @@
                     <Border DockPanel.Dock="Bottom" Style="{StaticResource WorkspaceFooter}">
                         <DockPanel>
                             <Button DockPanel.Dock="Right" Tag="start" Content="开始转换" Style="{StaticResource WorkspaceAction}" />
+                            <Button DockPanel.Dock="Right" Tag="results" Content="转换报告" Style="{StaticResource WorkspaceSecondary}" />
                             <c:CopyableText Tag="executionStatus" Style="{StaticResource WorkspaceTaskStatus}" Visibility="Collapsed" />
                         </DockPanel>
                     </Border>
@@ -71,6 +63,7 @@
                             </Border>
                             <GroupBox Style="{StaticResource WorkspaceGroup}" Header="转换文件">
                                 <StackPanel>
+                                    <WrapPanel><Button Content="预览结果" Tag="viewResult" Click="UseResult_Click"/><Button Content="加入划分" Tag="splitResult" Click="UseResult_Click"/></WrapPanel>
                                     <c:PathField Tag="hdict" Title="hdict 文件" Kind="hdict" />
                                     <c:PathField Tag="output" Title="输出目录" Kind="dir" />
                                     <c:PathField Tag="imageOverride" Title="图像根目录（可选）" Kind="dir" />
@@ -86,6 +79,7 @@
                     <Border DockPanel.Dock="Bottom" Style="{StaticResource WorkspaceFooter}">
                         <DockPanel>
                             <Button DockPanel.Dock="Right" Tag="start" Content="开始转换" Style="{StaticResource WorkspaceAction}" />
+                            <Button DockPanel.Dock="Right" Tag="results" Content="转换报告" Style="{StaticResource WorkspaceSecondary}" />
                             <c:CopyableText Tag="executionStatus" Style="{StaticResource WorkspaceTaskStatus}" Visibility="Collapsed" />
                         </DockPanel>
                     </Border>
@@ -112,6 +106,7 @@
                             </GroupBox>
                             <GroupBox Style="{StaticResource WorkspaceGroup}" Header="转换配置">
                                 <StackPanel>
+                                    <Button Content="预览类别映射" Click="Classes_Click" HorizontalAlignment="Left"/>
                                     <c:PathField Tag="classes" Title="类别信息文件" Kind="json" Placeholder="class_info.json  示例：{&quot;class_ids&quot;:[0,1],&quot;class_names&quot;:[&quot;A&quot;,&quot;B&quot;]}" />
                                     <c:PathField Tag="output" Title="输出 .hdict 文件" Kind="save" />
                                 </StackPanel>
@@ -139,7 +134,7 @@
                         </DockPanel>
                     </Border>
                     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                        <StackPanel>
+                        <c:AdaptiveColumns><StackPanel>
                             <GroupBox Style="{StaticResource WorkspaceGroup}" Header="标注设置">
                                 <c:LabelTaskSettings />
                             </GroupBox>
@@ -147,13 +142,26 @@
                                 <StackPanel>
                                     <Button Tag="useDataset" Content="使用当前标注数据" HorizontalAlignment="Left"
                                             Style="{StaticResource WorkspaceSecondary}" />
+                                    <WrapPanel>
+                                        <Button Content="预览结果" Tag="viewResult" Click="UseResult_Click" Style="{StaticResource WorkspaceSecondary}"/>
+                                        <Button Content="加入划分" Tag="splitResult" Click="UseResult_Click" Style="{StaticResource WorkspaceSecondary}"/>
+                                        <Button Content="选图试跑" Style="{StaticResource UtilityButton}" Click="TrialFiles_Click"/>
+                                        <Button Content="网格预览" Style="{StaticResource UtilityButton}" Click="GridPreview_Click"/>
+                                    </WrapPanel>
                                     <c:PathField Tag="images" Title="原始图像目录" Kind="dir" />
                                     <c:PathField Tag="labels" Title="原始标签目录" Kind="dir" />
                                     <c:PathField Tag="outImages" Title="输出图像目录" Kind="dir" />
                                     <c:PathField Tag="outLabels" Title="输出标签目录" Kind="dir" />
-                                    <c:CopyableText Style="{StaticResource HelpText}" Text="整批、试跑和重试分别在所选输出目录下新建同名子目录。" />
+                                    <c:CopyableText Style="{StaticResource HelpText}" Text="整批、试跑和重试分别创建新目录。右键数值框可恢复默认值。" />
                                 </StackPanel>
                             </GroupBox>
+                            </StackPanel>
+                        <StackPanel>
+                            <WrapPanel Margin="2,0,0,4">
+                                    <Button Content="保存当前参数" Style="{StaticResource UtilityButton}" Click="Preset_Click" Tag="savePreset"/>
+                                    <Button Content="套用预设" Style="{StaticResource UtilityButton}" Click="Preset_Click" Tag="loadPreset"/>
+                                    <Button Content="重置参数" Style="{StaticResource UtilityButton}" Click="Preset_Click" Tag="reset"/>
+                            </WrapPanel>
                             <GroupBox Style="{StaticResource WorkspaceGroup}" Header="常用参数">
                               <StackPanel>
                                 <WrapPanel>
@@ -172,6 +180,7 @@
                             <Expander Header="高级参数" AutomationProperties.Name="高级参数" Margin="8,5" IsExpanded="False">
                               <StackPanel>
                                 <WrapPanel>
+                                    <CheckBox Tag="autoWorkers" Content="自动限制并行数" IsChecked="True" ToolTip="按 CPU 和可用内存的 60% 自动调整，下面的数值是上限。"/>
                                     <c:NumberField Tag="workers" Title="并行图像数 (1-4)" Value="2" Minimum="1" Maximum="4" Whole="true" />
                                     <CheckBox Tag="keepEmpty" Content="保留无标注图块（__empty 后缀）"
                                               AutomationProperties.Name="保留无标注图块（_empty 后缀）" IsChecked="true" />
@@ -183,7 +192,7 @@
                                     Text="裁切或面积过滤后没有对象的图块，按「保留无标注图块」决定是否输出。勾选保留部分对象时，仅保存图块内的有效轮廓。" />
                               </StackPanel>
                             </Expander>
-                        </StackPanel>
+                        </StackPanel></c:AdaptiveColumns>
                     </ScrollViewer>
                 </DockPanel>
             </TabItem>
@@ -199,7 +208,7 @@
                         </DockPanel>
                     </Border>
                     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                        <StackPanel>
+                        <c:AdaptiveColumns><StackPanel>
                             <GroupBox Style="{StaticResource WorkspaceGroup}" Header="标注设置">
                                 <c:LabelTaskSettings />
                             </GroupBox>
@@ -207,13 +216,26 @@
                                 <StackPanel>
                                     <Button Tag="useDataset" Content="使用当前标注数据" HorizontalAlignment="Left"
                                             Style="{StaticResource WorkspaceSecondary}" />
+                                    <WrapPanel>
+                                        <Button Content="预览结果" Tag="viewResult" Click="UseResult_Click" Style="{StaticResource WorkspaceSecondary}"/>
+                                        <Button Content="加入划分" Tag="splitResult" Click="UseResult_Click" Style="{StaticResource WorkspaceSecondary}"/>
+                                        <Button Content="选图试跑" Style="{StaticResource UtilityButton}" Click="TrialFiles_Click"/>
+
+                                    </WrapPanel>
                                     <c:PathField Tag="images" Title="原始图像目录" Kind="dir" />
                                     <c:PathField Tag="labels" Title="原始标签目录" Kind="dir" />
                                     <c:PathField Tag="outImages" Title="输出图像目录" Kind="dir" />
                                     <c:PathField Tag="outLabels" Title="输出标签目录" Kind="dir" />
-                                    <c:CopyableText Style="{StaticResource HelpText}" Text="整批、试跑和重试分别在所选输出目录下新建同名子目录。" />
+                                    <c:CopyableText Style="{StaticResource HelpText}" Text="整批、试跑和重试分别创建新目录。右键数值框可恢复默认值。" />
                                 </StackPanel>
                             </GroupBox>
+                            </StackPanel>
+                        <StackPanel>
+                            <WrapPanel Margin="2,0,0,4">
+                                    <Button Content="保存当前参数" Style="{StaticResource UtilityButton}" Click="Preset_Click" Tag="savePreset"/>
+                                    <Button Content="套用预设" Style="{StaticResource UtilityButton}" Click="Preset_Click" Tag="loadPreset"/>
+                                    <Button Content="重置参数" Style="{StaticResource UtilityButton}" Click="Preset_Click" Tag="reset"/>
+                            </WrapPanel>
                             <GroupBox Style="{StaticResource WorkspaceGroup}" Header="常用参数">
                               <StackPanel>
                                 <WrapPanel>
@@ -230,6 +252,7 @@
                             <Expander Header="高级参数" AutomationProperties.Name="高级参数" Margin="8,5" IsExpanded="False">
                               <StackPanel>
                                 <WrapPanel>
+                                    <CheckBox Tag="autoWorkers" Content="自动限制并行数" IsChecked="True" ToolTip="按 CPU 和可用内存的 60% 自动调整，下面的数值是上限。"/>
                                     <c:NumberField Tag="workers" Title="并行图像数 (1-16)" Value="8" Minimum="1" Maximum="16" Whole="true" />
                                     <CheckBox Tag="keepEmpty" Content="保留 _empty 后缀图像（不增强）" AutomationProperties.Name="保留 _empty 后缀图像（不增强）" IsChecked="true" />
                                     <CheckBox Tag="missingEmpty" Content="缺失标签按负样本处理" IsChecked="false" />
@@ -258,7 +281,7 @@
                                     </WrapPanel>
                                 </StackPanel>
                             </GroupBox>
-                            <GroupBox Style="{StaticResource WorkspaceGroup}" Header="像素调整与遮挡">
+                            <GroupBox Style="{StaticResource WorkspaceGroup}" Header="光度调整">
                                 <StackPanel>
                                     <WrapPanel Style="{StaticResource AugmentationRow}">
                                         <CheckBox Tag="brightness" Content="亮度调整" IsChecked="true" />
@@ -272,6 +295,10 @@
                                         <c:NumberField Tag="contrastMin" Title="对比度最小因子" Value="0.7" Minimum="0.1" Maximum="3" Whole="false" />
                                         <c:NumberField Tag="contrastMax" Title="对比度最大因子" Value="1.3" Minimum="0.1" Maximum="3" Whole="false" />
                                     </WrapPanel>
+                                </StackPanel>
+                            </GroupBox>
+                            <GroupBox Style="{StaticResource WorkspaceGroup}" Header="噪声与遮挡">
+                                <StackPanel>
                                     <WrapPanel Style="{StaticResource AugmentationRow}">
                                         <CheckBox Tag="noise" Content="添加噪声" IsChecked="false" />
                                         <c:NumberField Tag="noiseRate" Title="概率" Value="0.3" Minimum="0" Maximum="1" Whole="false" />
@@ -290,7 +317,7 @@
                             </GroupBox>
                               </StackPanel>
                             </Expander>
-                        </StackPanel>
+                        </StackPanel></c:AdaptiveColumns>
                     </ScrollViewer>
                 </DockPanel>
             </TabItem>
@@ -303,44 +330,44 @@
                             <Button Content="下一张 (D) ▶" Style="{StaticResource WorkspaceSecondary}" Click="NextPreview_Click" />
                             <TextBox x:Name="_jumpIndex" Width="61" Text="1" Margin="12,3,3,3" AutomationProperties.Name="跳转编号" />
                             <Button Content="跳转" Style="{StaticResource WorkspaceSecondary}" Click="JumpPreview_Click" />
+                            <Button Content="使用当前标注数据" Tag="useDataset" Style="{StaticResource WorkspaceSecondary}"/>
+                            <Button Content="适应" Click="PreviewFit_Click" Style="{StaticResource WorkspaceSecondary}"/>
+                            <Button Content="1:1" Click="PreviewActual_Click" Style="{StaticResource WorkspaceSecondary}"/>
+                            <Button Content="原生核验" Click="NativePreview_Click" Style="{StaticResource UtilityButton}"/>
+                            <Button Content="转到标注" Click="PreviewEdit_Click"/>
                         </WrapPanel>
                     </Border>
-                    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                        <StackPanel>
-                            <GroupBox Style="{StaticResource WorkspaceGroup}" Header="标注设置">
-                                <c:LabelTaskSettings ShowOutputFormat="False" />
-                            </GroupBox>
-                            <Border Style="{StaticResource WorkspaceCard}" Margin="0,0,0,8">
-                              <Expander Header="数据路径" IsExpanded="True" Foreground="{StaticResource WorkspaceInk}">
-                                <StackPanel Margin="0,5,0,0">
+                    <Expander DockPanel.Dock="Top" Header="数据路径与标注设置" x:Name="_paths" IsExpanded="True" Margin="6,0,6,4">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="260">
+                        <StackPanel Margin="0,5,0,0">
+                                    <WrapPanel><c:LabelTaskSettings ShowOutputFormat="False"/><CheckBox Tag="recursive" x:Name="_recursivePreview" Content="递归扫描子目录"/></WrapPanel>
                                     <c:PathField Tag="images" Title="图像目录" Kind="dir" />
                                     <c:PathField Tag="labels" Title="标签目录" Kind="dir" />
                                     <c:PathField Tag="single" Title="单张图像（可选）" Kind="image" />
                                     <c:PathField Tag="classes" Title="类别信息文件（可选）" Kind="json" Placeholder="未选择时自动在图像/标签目录及父目录查找 class_info.json"/>
                                 </StackPanel>
-                              </Expander>
-                            </Border>
-                            <c:CopyableText x:Name="_previewInfo" Text="请先加载数据" Style="{StaticResource WorkspaceTaskStatus}" />
-                            <c:CopyableText Style="{StaticResource HelpText}"
-                                Text="用 A/D 或左右方向键切图。预览按比例显示，状态行显示当前文件名和对象数量。" />
-                            <Grid>
+                        </ScrollViewer>
+                    </Expander>
+                    <c:CopyableText DockPanel.Dock="Top" x:Name="_previewInfo" Text="请先加载数据" Style="{StaticResource WorkspaceTaskStatus}" />
+                    <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="3*" MinWidth="130"/>
                                     <ColumnDefinition Width="7"/>
                                     <ColumnDefinition Width="1*" MinWidth="155"/>
                                 </Grid.ColumnDefinitions>
-                                <Border x:Name="_previewFrame" Background="#172333" Height="300"
+                                <Border x:Name="_previewFrame" Background="#172333"
                                         BorderBrush="{StaticResource WorkspaceStroke}" BorderThickness="1" CornerRadius="5">
-                                    <Image x:Name="_image" Stretch="Uniform" />
+                                    <a:AnnotationCanvas x:Name="_image"/>
                                 </Border>
                                 <GridSplitter Grid.Column="1" Style="{StaticResource PanelSplitter}" ResizeDirection="Columns"
                                               AutomationProperties.Name="调整预览和类别面板宽度" />
                                 <GroupBox Grid.Column="2" Style="{StaticResource WorkspaceGroup}" Header="类别信息"
-                                          Margin="4,0,0,0" Height="{Binding ElementName=_previewFrame, Path=Height}">
+                                          Margin="4,0,0,0">
                                     <DockPanel>
                                         <c:CopyableText x:Name="_classInfoStatus" DockPanel.Dock="Top" FontSize="11" Foreground="#6C757D"
                                                    TextWrapping="Wrap" Margin="2,0,2,5" Text="请先加载数据"/>
-                                        <DataGrid x:Name="_classGrid" AutomationProperties.Name="类别ID与名称" AutoGenerateColumns="False"
+                                        <Button DockPanel.Dock="Top" Content="显示全部类别" Click="ShowAll_Click" Style="{StaticResource WorkspaceSecondary}"/>
+                                        <DataGrid SelectionChanged="ClassFilter_Changed" ToolTip="选择一行仅显示此类别" x:Name="_classGrid" AutomationProperties.Name="类别ID与名称" AutoGenerateColumns="False"
                                                   IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False"
                                                   HeadersVisibility="Column" RowHeaderWidth="0" GridLinesVisibility="Horizontal"
                                                   Background="#F8FAFC" BorderBrush="{StaticResource WorkspaceStroke}"
@@ -354,10 +381,7 @@
                                     </DockPanel>
                                 </GroupBox>
                             </Grid>
-                            <Thumb Style="{StaticResource HeightHandle}" DragDelta="ResizePreview_DragDelta"
-                                   AutomationProperties.Name="调整预览高度" />
-                        </StackPanel>
-                    </ScrollViewer>
+
                 </DockPanel>
             </TabItem>
             <TabItem x:Name="_splitTab" Header="划分数据集">

@@ -1,3 +1,5 @@
+using DataEnhance.Annotations;
+using System.Windows.Controls;
 using System.IO;
 using System.Windows;
 
@@ -7,6 +9,8 @@ public sealed partial class MainWindow
 {
     private readonly List<string> _previewFiles = new();
     private int _previewIndex;
+    private Dictionary<string,int>? _previewStems;
+    private bool _checkingNative;
 
     private sealed record PreviewClassRow(int Id, string Name);
     private Dictionary<int, string> _previewClasses = new();
@@ -21,7 +25,10 @@ public sealed partial class MainWindow
         {
             if (!string.IsNullOrWhiteSpace(a["classes"]))
             {
-                _previewClasses = DatasetFiles.ReadClassInfo(DatasetFiles.RequireFile(a["classes"]));
+                string path = DatasetFiles.RequireFile(a["classes"]);
+                _previewClasses = Path.GetExtension(path).Equals(".txt", StringComparison.OrdinalIgnoreCase)
+                    ? AnnotationDataset.ReadTextClasses(AnnotationFileSnapshot.Read(path).Text ?? "")
+                    : DatasetFiles.ReadClassInfo(path);
                 _previewClassSource = $"已加载 {Path.GetFileName(a["classes"])}";
                 return;
             }
@@ -74,6 +81,8 @@ public sealed partial class MainWindow
             if (!_previewClasses.ContainsKey(id))
                 rows.Add(new PreviewClassRow(id, "（未提供类名）"));
         _classGrid.ItemsSource = rows;
+        if (_previewFilter is int idFilter)
+            _classGrid.SelectedItem = rows.FirstOrDefault(row => row.Id == idFilter);
         _classInfoStatus.Text = _previewClassSource;
     }
 
@@ -94,14 +103,16 @@ public sealed partial class MainWindow
             var a = Collect(_pages["preview"]);
             DatasetFiles.RequireDirectory(a["labels"]);
             var files = string.IsNullOrWhiteSpace(a["single"])
-                ? await Task.Run(() => DatasetFiles.ListImages(DatasetFiles.RequireDirectory(a["images"]))
+                ? await Task.Run(() => DatasetFiles.ListImages(DatasetFiles.RequireDirectory(a["images"]), a["recursive"] == "1")
                     .Where(file => !DatasetFiles.IsWorkerTemporaryImage(file)).ToList())
                 : new List<string> { DatasetFiles.RequireFile(a["single"]) };
             _previewFiles.Clear();
             _previewFiles.AddRange(files);
+            _previewStems = a["recursive"] == "1" && a["single"].Length == 0 ? CountImageStems(files) : null;
             if (_previewFiles.Count == 0)
                 throw new IOException("没有可浏览图像");
             _previewIndex = 0;
+            _previewFilter = null;
             LoadPreviewClasses(a);
             ShowPreviewClasses(Array.Empty<int>());
             await ShowPreviewCore();
@@ -117,71 +128,129 @@ public sealed partial class MainWindow
         }
     }
 
+    private AnnotationShape[] _previewShapes = [];
+    private AnnotationOptions? _previewOptions;
+    private int? _previewFilter;
+
     private async Task MovePreview(int delta)
     {
-        if (!CanPreview || _previewFiles.Count == 0)
-            return;
-        int next = Math.Clamp(_previewIndex + delta, 0, _previewFiles.Count - 1);
-        if (next == _previewIndex)
-            return;
+        if (_checkingNative || !CanBrowseDuringBatch || _previewFiles.Count == 0) return;
+        int next = Math.Clamp(_previewIndex + delta, 0, _previewFiles.Count-1);
+        if (next == _previewIndex) return;
         _previewIndex = next;
-        await ShowPreview();
+        if (!_previewBusy) await ShowPreview();
     }
 
     private async Task ShowPreview()
     {
-        if (!CanPreview || _previewFiles.Count == 0)
-            return;
+        if (!CanPreview || _previewFiles.Count == 0) return;
         SetPreviewBusy(true);
-        try
+        try { await ShowPreviewCore(); }
+        finally { SetPreviewBusy(false); }
+    }
+
+    private async Task ShowPreviewCore()
+    {
+        var a = Collect(_pages["preview"]);
+        var options = new AnnotationOptions(a["single"].Length == 0 ? a["images"] : a["single"],
+            a["labels"], a["classes"], Enum.Parse<AnnotationTask>(a["task"]), a["recursive"]=="1", a["degrees"]=="1",false);
+        while (_previewFiles.Count > 0)
         {
-            await ShowPreviewCore();
-        }
-        finally
-        {
-            SetPreviewBusy(false);
+            int index = _previewIndex;
+            var file = _previewFiles[index];
+            _previewOptions = options;
+            try
+            {
+                var label = PreviewLabel(options, file);
+                _previewInfo.Text = $"读取中 · {Path.GetFileName(file)}";
+                var result = await Task.Run(() =>
+                {
+                    DatasetFiles.RequirePlainPath(file);
+                    DatasetFiles.RequirePlainPath(label);
+                    bool ambiguous = CheckAnnotationType(label,a["task"]);
+                    var bitmap = AnnotationEditor.DecodePhoto(file);
+                    var labels = YoloAnnotationFile.Read(label,new Size(bitmap.PixelWidth,bitmap.PixelHeight),options);
+                    return (bitmap,labels,ambiguous);
+                });
+                if (index != _previewIndex) continue;
+                _previewShapes = result.labels.Shapes;
+                _image.SetPhoto(result.bitmap,options.Task,false);
+                _image.SetTool(AnnotationTool.Pan);
+                ShowPreviewClasses(_previewShapes.Select(x=>x.ClassId));
+                FilterPreview();
+                _jumpIndex.Text = (index+1).ToString();
+                _paths.IsExpanded = false;
+                _previewInfo.Text = $"{index+1}/{_previewFiles.Count}  {Path.GetFileName(file)}  | 对象：{_previewShapes.Length} | " +
+                    (result.labels.Snapshot.Text == null ? "未找到标签" : _previewShapes.Length == 0 ? "空标签 · 负样本" : "已找到标注") + (result.ambiguous ? " | "+FourPointNotice : "");
+            }
+            catch (Exception ex)
+            {
+                if (index != _previewIndex) continue;
+                _previewShapes = [];
+                ShowPreviewClasses([]);
+                _image.SetPhoto(null, options.Task, false);
+                FilterPreview();
+                _previewInfo.Text = $"{Path.GetFileName(file)} · {ex.Message}";
+                Append(ex.Message,true);
+            }
+            break;
         }
     }
 
-    /// <summary>独立 worker 只渲染当前图像。OnLoad 将像素读入内存，使 finally 可以删除临时 PNG。</summary>
-    private async Task ShowPreviewCore()
+    private string PreviewLabel(AnnotationOptions options, string file) =>
+        DatasetFiles.ResolveLabel(Directory.Exists(options.Source) ? options.Source : Path.GetDirectoryName(file)!,
+            options.Labels, file, _previewStems);
+
+    private async void NativePreview_Click(object sender, RoutedEventArgs e)
     {
-        _image.Source = null;
+        if (!CanPreview || _previewOptions is not { } options || _previewFiles.Count == 0) return;
         var file = _previewFiles[_previewIndex];
+        _checkingNative = true;
+        SetPreviewBusy(true);
         try
         {
-            var a = Collect(_pages["preview"]);
-            string label = Path.Combine(a["labels"], Path.GetFileNameWithoutExtension(file) + ".txt");
-            bool ambiguous = await Task.Run(() => CheckAnnotationType(label, a["task"]));
-            _previewInfo.Text = $"{_previewIndex+1}/{_previewFiles.Count}  {Path.GetFileName(file)}  加载中...";
-            var result = await PreviewRenderer.Render(file, label, a["task"], a["degrees"] == "1",
-                line => Append("[预览] " + line));
-            _image.Source = result.Image;
-            ShowPreviewClasses(result.ClassIds);
-            _previewInfo.Text =
-                $"{_previewIndex+1}/{_previewFiles.Count}  {Path.GetFileName(file)}  | 对象：{result.Objects} | {(File.Exists(label)?"已找到标注":"未找到标签")}";
-            if (ambiguous)
-                _previewInfo.Text += " | " + FourPointNotice;
+            var result = await PreviewRenderer.Render(file, PreviewLabel(options, file), options.Task.ToString(), options.Degrees);
+            new Window
+            {
+                Owner = this, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Title = $"原生核验 · 全部类别 · {result.Objects} 个对象 · {Path.GetFileName(file)}",
+                Width = Math.Min(1100, ActualWidth), Height = Math.Min(740, ActualHeight),
+                Background = System.Windows.Media.Brushes.Black, Content = new Image { Source = result.Image }
+            }.ShowDialog();
         }
-        catch (AnnotationTypeMismatchException ex)
-        {
-            ShowPreviewClasses(Array.Empty<int>());
-            _previewInfo.Text = ex.Message;
-            Append(ex.Message, true);
-            MessageBox.Show(ex.Message, "标注类型检查", MessageBoxButton.OK, MessageBoxImage.Warning);
-        }
-        catch (Exception ex)
-        {
-            ShowPreviewClasses(Array.Empty<int>());
-            _previewInfo.Text = $"{_previewIndex+1}/{_previewFiles.Count}  {Path.GetFileName(file)}  {ex.Message}";
-            Append(ex.Message, true);
-        }
+        catch (Exception ex) { _previewInfo.Text = ex.Message; }
+        finally { _checkingNative = false; SetPreviewBusy(false); }
+    }
+
+    private void FilterPreview()
+    {
+        _classInfoStatus.Text = _previewClassSource + (_previewFilter is int current ? $" · 仅显示 ID {current}" : "");
+        _image.SetOverlay(_previewFilter is int id ? _previewShapes.Where(s => s.ClassId == id).ToArray() : _previewShapes,
+            -1, _previewClasses, 0);
+    }
+    private void ClassFilter_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_classGrid.SelectedItem is PreviewClassRow row) { _previewFilter = row.Id; FilterPreview(); }
+    }
+    private void ShowAll_Click(object sender, RoutedEventArgs e) { _classGrid.UnselectAll(); _previewFilter=null; FilterPreview(); }
+    private void PreviewFit_Click(object sender, RoutedEventArgs e) => _image.Fit();
+    private void PreviewActual_Click(object sender, RoutedEventArgs e) => _image.ZoomActualSize();
+    private async void PreviewEdit_Click(object sender, RoutedEventArgs e)
+    {
+        if (!CanStartOperation || _previewOptions == null || _previewFiles.Count == 0) return;
+        _tabs.SelectedItem = _annotationTab;
+        await _annotationEditor.OpenSource(_previewOptions, _previewFiles[_previewIndex]);
     }
 
     private void ClearPreview(string message)
     {
         _previewFiles.Clear();
-        _image.Source = null;
+        _previewOptions = null;
+        _previewStems = null;
+        _previewFilter = null;
+        _image.SetPhoto(null, AnnotationTask.Det, false);
+        _previewShapes = [];
+        _image.SetOverlay([], -1, _previewClasses, 0);
         _previewInfo.Text = message;
         _previewClasses.Clear();
         _previewClassSource = "请先加载数据";

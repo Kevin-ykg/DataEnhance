@@ -89,4 +89,27 @@ $classIssue = $invalid.Records | Where-Object Kind -eq '类别表异常'
 if ($classIssue.File -ne $classFile -or $invalid.Images -ne 8 -or $invalid.ClassesChecked) {
     throw 'A malformed class table must be locatable and must not stop the scan.'
 }
+# 递归目录兼容唯一的扁平标签。同名文件仍须受到保护。
+$seg = Join-Path $run 'segments'
+$null=New-Item -Type Directory "$seg\images\nested","$seg\labels"
+Copy-Item -LiteralPath (Join-Path $images '正常图.png') -Destination "$seg\images\nested\part.png"
+$polygon='0 0.1 0.1 0.9 0.1 0.2 0.7'
+$cross='0 0.1 0.1 0.8 0.8 0.1 0.9 0.6 0.1'
+Set-Content "$seg\labels\part.txt" @($polygon,$polygon,$cross)
+Set-Content "$seg\labels\orphan.txt" $polygon
+$segTask=[Enum]::Parse($task.GetType(),'Seg')
+$options=$optionsType.GetConstructors()[0].Invoke([object[]]@("$seg\images","$seg\labels",'',$segTask,$true,$false,$false))
+$segReport=$inspect.Invoke($null,[object[]]@($options.PSObject.BaseObject,$null,[Threading.CancellationToken]::None))
+foreach ($kind in '疑似孤立标签','重复标注','轮廓自交或重合') {
+    if ($kind -notin $segReport.Records.Kind) { throw "Missing segmentation diagnostic $kind" }
+}
+$issue=$segReport.Records | Where-Object Kind -eq '轮廓自交或重合'
+if ($issue.Line -ne 3 -or $issue.LineText -ne $cross -or $issue.Detail -notmatch '自交') {throw 'Line-number diagnosis for self intersection failed'}
+if($segReport.Statistics -notmatch '2 个有效对象'){throw 'Unexpected polygon statistics'}
+$worker=Join-Path $bin 'VisionWorker.exe'
+$null=& $worker op preview task Seg image "$seg\images\nested\part.png" label "$seg\labels\part.txt" preview "$seg\invalid.png"
+if(!$LASTEXITCODE -or (Test-Path "$seg\invalid.png")){throw 'Native preview accepted a self-intersecting polygon'}
+Set-Content "$seg\labels\part.txt" "$polygon 0.1 0.1"
+$null=& $worker op preview task Seg image "$seg\images\nested\part.png" label "$seg\labels\part.txt" preview "$seg\closed.png"
+if($LASTEXITCODE -or !(Test-Path "$seg\closed.png")){throw 'Explicitly closed polygon rejected'}
 Write-Host "DATASET AUDIT CHECKS PASSED: $run"

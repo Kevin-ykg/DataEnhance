@@ -72,16 +72,7 @@ public sealed partial class MainWindow
     private static string ResolveImageLabel(Dictionary<string, string> a, string image,
                                             IReadOnlyDictionary<string, int> stemCounts)
     {
-        string relative = Path.GetDirectoryName(Path.GetRelativePath(a["images"], image)) ?? "";
-        string stem = Path.GetFileNameWithoutExtension(image);
-        string label = Path.Combine(a["labels"], relative, stem + ".txt");
-        if (a.GetValueOrDefault("recursive") == "1" && relative.Length > 0 && !File.Exists(label))
-        {
-            string flat = Path.Combine(a["labels"], stem + ".txt");
-            if (File.Exists(flat) && stemCounts[stem] == 1)
-                label = flat;
-        }
-        return label;
+        return DatasetFiles.ResolveLabel(a["images"], a["labels"], image, a.GetValueOrDefault("recursive") == "1" ? stemCounts : null);
     }
 
     private bool CheckDatasetAnnotationTypes(Dictionary<string, string> a, List<string> files,

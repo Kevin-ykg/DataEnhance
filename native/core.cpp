@@ -404,6 +404,33 @@ static double area(const Poly &p)
 {
     return p.size() < 3 ? 0 : std::abs(cv::contourArea(p));
 }
+// Match the editor's simple-polygon test, including collinear overlaps.
+static bool simplePolygon(const Poly &p)
+{
+    constexpr double eps = 1e-6;
+    const auto on = [](cv::Point2d a, cv::Point2d b, cv::Point2d q) {
+        return q.x >= std::min(a.x,b.x)-eps && q.x <= std::max(a.x,b.x)+eps &&
+               q.y >= std::min(a.y,b.y)-eps && q.y <= std::max(a.y,b.y)+eps;
+    };
+    for (size_t i = 0; i < p.size(); ++i)
+    {
+        const cv::Point2d a = p[i], b = p[(i+1)%p.size()];
+        if (cv::norm(b-a) < eps) return false;
+        for (size_t j = i+2; j < p.size(); ++j)
+        {
+            if ((j+1)%p.size() == i) continue;
+            const cv::Point2d c = p[j], d = p[(j+1)%p.size()];
+            const double x = (b-a).cross(c-a), y = (b-a).cross(d-a);
+            const double u = (d-c).cross(a-c), v = (d-c).cross(b-c);
+            if ((x*y < 0 && u*v < 0) ||
+                (std::abs(x)<=eps && on(a,b,c)) || (std::abs(y)<=eps && on(a,b,d)) ||
+                (std::abs(u)<=eps && on(c,d,a)) || (std::abs(v)<=eps && on(c,d,b)))
+                return false;
+        }
+    }
+    return true;
+}
+
 Labels readLabels(const fs::path &p, cv::Size sz, Task t, bool degrees, bool missing)
 {
     auto text = readBoundedText(p, 64 * 1024 * 1024, "Label too large");
@@ -476,7 +503,9 @@ Labels readLabels(const fs::path &p, cv::Size sz, Task t, bool degrees, bool mis
                 fail();
             pts = std::move(hull);
         }
-        if (area(pts) <= 1e-6)
+        if (t == Task::Seg && pts.size() > 3 && pts.front() == pts.back())
+            pts.pop_back();
+        if (area(pts) <= 1e-6 || (t == Task::Seg && !simplePolygon(pts)))
             fail();
         out.push_back({(int)id, std::move(pts)});
     }

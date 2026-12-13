@@ -56,6 +56,37 @@ internal sealed class BatchPredictionStore
         return headers;
     }
 
+    internal BatchReviewHeader?[] Restore(AnnotationDataset dataset, CancellationToken token)
+    {
+        var headers = new BatchReviewHeader?[_files.Length];
+        for (int i = 0; i < headers.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!File.Exists(_files[i]) || ReadHeader(i) is not { } header) continue;
+            var image = dataset.Images[i];
+            headers[i] = File.Exists(image.Path) && BatchImageStamp.Read(image.Path) == header.Stamp
+                ? header : header with { State = BatchReviewState.Failed, Error = "图像已变更，请重新运行批量预标注。" };
+        }
+        return headers;
+    }
+
+    internal int Clear(CancellationToken token)
+    {
+        if (!Directory.Exists(_folder)) return 0;
+        DatasetFiles.RequirePlainPath(_folder);
+        using var lease = LockWrites();
+        int removed = 0;
+        foreach (string path in _files)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!File.Exists(path)) continue;
+            DatasetFiles.RequirePlainPath(path);
+            File.Delete(path);
+            removed++;
+        }
+        return removed;
+    }
+
     internal BatchReviewHeader? ReadHeader(int index)
     {
         try

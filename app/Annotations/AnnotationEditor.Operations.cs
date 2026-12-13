@@ -71,11 +71,30 @@ public partial class AnnotationEditor
         };
         if (dialog.ShowDialog() != true || dialog.Options is not AnnotationOptions options)
             return;
+        await Audit(options);
+    }
+
+    private AnnotationOptions? _lastAudit;
+    private async void AuditAgain_Click(object sender, RoutedEventArgs e)
+    {
+        if (_lastAudit != null && !_loading) await Audit(_lastAudit);
+    }
+
+    private async Task Audit(AnnotationOptions options)
+    {
+        if (!AllowDiskRead()) return;
+        var owner = Window.GetWindow(this);
         var report = await RunDatasetOperation("质检", (progress, cancellation) => DatasetAudit.Inspect(options, progress, cancellation));
         if (report != null)
         {
+            _lastAudit = options;
+            AuditAgain.ToolTip = options.Source;
+            AuditAgain.IsEnabled = true;
+            WorkspaceHistory.Current.Record($"质检 · {report.Images} 张 · {report.Records.Count(record => record.IsProblem)} 条问题 · {options.Source}");
             ShowNote($"质检完成 · {report.Images} 张图像 · {report.Records.Count(record => record.IsProblem)} 条问题。");
-            new DatasetAuditWindow(report) { Owner = owner }.ShowDialog();
+            var dialogResult = new DatasetAuditWindow(report) { Owner = owner };
+            if (dialogResult.ShowDialog() == true && dialogResult.Requested is { Image: string path } record)
+                await OpenSource(options, path, record.Line);
         }
     }
 }

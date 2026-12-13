@@ -1,4 +1,12 @@
-﻿# 02 · 软件架构和代码导航
+# 02 · 软件架构和代码导航
+
+## V5.0 工作区边界
+
+- MainWindow.Workflow.cs 处理参数预设、指定试跑文件、网格和输出带入。AnnotationOptions 传递来源、类别路径、任务、角度和递归设置。DatasetFiles.ResolveLabel 优先相对路径，递归时仅允许全局唯一文件名回退至扁平标签目录。
+- WorkspaceHistory 在用户目录的 config/workspace-v5.json 保存最近位置、任务与参数。位置延迟合并写入并在退出时刷新，替换文件使用同目录临时文件。清除时先停止挂起的计时器。原有模型缓存、待审候选及原始文件不属于这份配置。
+- BatchResources 并行检查文件头，根据版本戳复用尺寸并计算进程预算。分块任务在后台完成路径安全检查和清单准备，试跑对照按输入索引合并。BatchLog 用单写入者按序输出完整日志，结束任务时等待队列清空。
+- AnnotationCanvas 按图像位置、视口、DPI、拖动对象维护静态图层。200 个对象起，实际画布小于 840 万像素时，缓存透明位图。其他情况使用矢量绘图组。更改选择、类别、显示或形状会失效重建。拖动对象、草稿、候选及提示点单独绘制。
+- TrainingSplit.Preview 与 Export 共用扫描和分组逻辑。旧的三参数构造仍使用完整分组，界面通过 Scope 指定验证集样本范围，默认 Originals。保留 OriginalsOnly 兼容旧调用，范围参与预览指纹计算。导出重新计算输入指纹并核对待复制文件。结果先写至暂存目录，全部成功后发布。Windows 本地目录改名遇到访问拒绝或共享冲突时，仅在目标仍不存在时重试，等待 30、60、120、240、480 毫秒，可中途取消。持续失败后保留异常并清理本次暂存目录。
 
 ## 分层
 
@@ -26,7 +34,7 @@ OpenCV 或 HALCON 的异常由本机处理进程隔离。批处理 worker 每次
 | app/MainWindow.BatchWorkflow.cs / BatchResultsWindow.xaml.cs | 整批、试跑、重试的输出目录和结果，原图与输出对照 | RunBatch、RetryBatchFailures、Compare |
 | app/MainWindow.AnnotationTypes.cs | 批处理与预览的标签类型预检 | CheckAnnotationType、CheckDatasetAnnotationTypes |
 | app/MainWindow.ImageBatches.cs | 有界分块调度、逐文件状态、崩溃恢复 | RunImageBatches、Lane |
-| app/MainWindow.Preview.cs | 文件浏览、临时预览图、类别 JSON 自动查找与列表、任务锁 | LoadPreview、LoadPreviewClasses、ShowPreviewCore |
+| app/MainWindow.Preview.cs | 后台解码、矢量预览、按类别筛选、原生核验及任务锁 | LoadPreview、LoadPreviewClasses、ShowPreviewCore |
 | app/Annotations/AnnotationEditor.xaml / .xaml.cs | 图像标注的画布、类别、文件列表和编辑历史 | Open_Click、SetImage、SaveCurrent |
 | app/Annotations/AnnotationEditor.Images.cs | 一张邻图预读、磁盘版本匹配、状态筛选 | PrefetchAdjacent、StartImageInspection |
 | app/Annotations/AnnotationExporter.cs / AnnotationExporter.Coco.cs | 导出快照、逐帧解析、COCO 流式写入与取消清理 | ExportWithProgress、ReadFrame、CocoWriter |
@@ -58,7 +66,7 @@ OpenCV 或 HALCON 的异常由本机处理进程隔离。批处理 worker 每次
 ## 批处理状态机
 
 空闲 → 检查参数与输入 → 生成日志和取消标记路径 → 运行 → 显示结果。裁切和增强每轮使用固定参数快照，并在两个输出根下新建同名的运行目录。试跑根据文件相对路径顺序选取最多三张，用子目录记录每个输入对应的输出。重试使用最近一次任务的失败清单和原参数快照，并将所选文件的结果写入新的目录。HALCON 转换完成后仍以路径重选重置开始按钮。
-并行队列数受页面设置和逻辑 CPU 数共同限制。小批次均分，增强复用同一源图的图像与变换、噪声缓冲区。native worker 逐图捕获普通错误并发出 `FILE_RESULT`，随后继续处理本分块。进程崩溃时，调度器用 `FILE_BEGIN` 定位可能已有部分输出的文件并标记失败，再重启处理尚未开始的文件。
+自动并行还受图像估算内存限制，手动并行受页面设置和逻辑 CPU 数共同限制。小批次均分，增强复用同一源图的图像与变换、噪声缓冲区。native worker 逐图捕获普通错误并发出 `FILE_RESULT`，随后继续处理本分块。进程崩溃时，调度器用 `FILE_BEGIN` 定位可能已有部分输出的文件并标记失败，再重启处理尚未开始的文件。
 HALCON 转换每次传递字典给一个 worker，样本级 C++/HALCON 异常隔离；进程级致命故障结束此次字典转换但不会带崩 WPF。
 
 ## 协议
@@ -79,9 +87,9 @@ stdout 使用 UTF-8，每行一个事件。常用事件：
 ## 所有权与资源
 
 cv::Mat、vector、fstream、HALCON HTuple/HObject 均由作用域管理；ROI 引用只在源图生命周期内使用。批处理以最终图像作为样本的发布标志。磁盘写入与回滚的顺序见下文。
-WPF 预览从临时 PNG 以 OnLoad 方式读取并 Freeze，完成后删除临时文件；只保留当前预览。窗口的最近日志缓冲为 180 行，完整日志写盘。
+普通浏览由后台 WIC 解码并冻结，主线程用 WPF 图层叠加标注，仅显示最后一次连续切图请求。原生核验和试跑对照仍通过 PreviewRenderer 读取临时 PNG 并在完成后清理。窗口的最近日志缓冲为 180 行，完整日志写盘。
 
-标注页从「打开数据…」进入 AnnotationDataset.Open，再由 AnnotationEditor.ReadImage 在后台读取原图和 TXT。跨图导航最多并行预读一张邻图，缓存上限以估算的 64 MiB 解码像素量判断。进入目标时核对图像的长度、修改与创建时间，标签始终重新读取。连续导航只呈现最后一次请求的结果。画布使用原图像素边界坐标，标签保存时按原图宽高归一化。AnnotationFileSnapshot.Save 使用同目录临时文件，在核对磁盘版本后替换目标。
+标注页从「打开数据…」进入 AnnotationDataset.Open，再由 AnnotationEditor.ReadImage 在后台读取原图和 TXT。跨图导航最多并行预读一张邻图，按估算的 64 MiB 像素预算控制预读。预算余量达 12 MiB 且长边大于 2560 像素时，可附带一张长边 1664 像素的显示图，缩放超过该图分辨率即返回原图。进入目标时核对图像的长度、修改与创建时间，标签始终重新读取。连续导航只呈现最后一次请求的结果。画布使用原图像素边界坐标，标签保存时按原图宽高归一化。AnnotationFileSnapshot.Save 使用同目录临时文件，在核对磁盘版本后替换目标。
 
 导出使用已采纳的当前图像快照，其余图像按对应文件逐帧读回。COCO 将图像数组写入结果流，将对象数组写入同目录暂存流，两段完成后按块合并并追加类别数组。两段暂存流关闭后才发布结果目录。取消检查覆盖图像扫描、标签行、对象写入和流复制。COCO、VOC、LabelMe 和 DOTA 使用原图像素坐标，YOLO 文本使用归一化坐标。
 
@@ -101,4 +109,4 @@ VisionWorker 裁切或增强时沿用输入的 `.origin.tsv` 原图摘要和路�
 
 训练模型在持久 Python 子进程中复用推理上下文。加载阶段通过标准输出的 JSON `stage` 字段报告，取消等待时结束本次新建的进程。点提示模型在编码器、解码器和接口验证的阶段边界检查取消并释放新建会话。标准输入按行传递图像路径和置信度，标准输出返回 JSON 像素坐标、类别和评分。WPF 核对图像尺寸，验证候选几何，并在切图后丢弃过期结果。采纳与拒绝进入当前图像的编辑历史，同轮次可以撤销候选决定。
 
-整批预标注沿同一逐图协议串行复用当前 YOLO 子进程。Python 解码图像和返回原图尺寸，批处理阶段省去 WPF 原图解码和候选渲染。停止请求在图像之间检查。待审缓存位于用户目录的 `preannotations-v1` 下，按数据集与图像定位。每图文件的首行存状态、模型及图像版本和候选数量，其余内容为候选坐标。通过同目录临时文件原子替换，缓存列表只读取首行。图像进入画布后校验版本、尺寸和轮廓，再应用已有标签去重。复核完成后沿用标签快照的并发修改检查，再提交待审状态。提前离开只有拒绝决定的图像时可保留剩余队列。
+整批预标注沿同一逐图协议串行复用当前 YOLO 子进程。Python 解码图像和返回原图尺寸，批处理阶段省去 WPF 原图解码和候选渲染。停止请求在图像之间检查。待审缓存位于用户目录的 `preannotations-v1` 下，按数据集与图像定位。每图文件的首行存状态、模型及图像版本和候选数量，其余内容为候选坐标。通过同目录临时文件原子替换，打开数据不创建缓存存储对象。主动恢复时读取首行并核对图像版本，单图推理不读历史。整批只复用会话内有对应版本的记录。清除操作持有数据集写锁并逐个删除范围内的缓存文件。图像进入画布后校验版本、尺寸和轮廓，再应用已有标签去重。复核完成后沿用标签快照的并发修改检查，再提交待审状态。提前离开只有拒绝决定的图像时可保留剩余队列。

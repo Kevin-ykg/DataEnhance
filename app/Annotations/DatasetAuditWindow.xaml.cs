@@ -19,6 +19,8 @@ public partial class DatasetAuditWindow : Window
     internal DatasetAuditWindow(DatasetAuditReport report)
     {
         InitializeComponent();
+        _report = report;
+        Statistics.Text = report.Statistics;
         int problems = report.Records.Count(record => record.IsProblem);
         Summary.Text = $"{report.Images} 张图像 · 非空标签 {report.NonEmpty}（正常 {report.Clean}）" +
                        $" · 空标签 {report.Empty} · 缺失标签 {report.Missing} · {problems} 条问题";
@@ -36,6 +38,36 @@ public partial class DatasetAuditWindow : Window
                 item => item is DatasetAuditRecord record && record.Kind == group.Key))).ToArray();
         Filter.SelectedIndex = 0;
         Closed += (_, _) => _closed = true;
+    }
+
+    private readonly DatasetAuditReport _report;
+    internal DatasetAuditRecord? Requested { get; private set; }
+
+    private void Edit_Click(object sender, RoutedEventArgs e)
+    {
+        if (Issues.SelectedItem is not DatasetAuditRecord { Image: not null } item) return;
+        Requested = item;
+        DialogResult = true;
+    }
+
+    private void Csv_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Microsoft.Win32.SaveFileDialog { Filter = "CSV|*.csv", FileName = "数据质检.csv" };
+        if (dialog.ShowDialog(this) != true) return;
+        static string Quote(string? field)
+        {
+            var text = field ?? "";
+            if ("=+-@".Contains(text.TrimStart().FirstOrDefault())) text = "'" + text;
+            return "\"" + text.Replace("\"","\"\"") + "\"";
+        }
+        try
+        {
+            using var writer = new StreamWriter(dialog.FileName, false, new System.Text.UTF8Encoding(true));
+            writer.WriteLine("类型,图像,路径,行号,说明,原文");
+            foreach (var row in _report.Records)
+                writer.WriteLine(string.Join(",", new[] {row.Kind,row.ImageName,row.File,row.Line?.ToString(),row.Detail,row.LineText}.Select(Quote)));
+        }
+        catch (Exception ex) { MessageBox.Show(this, ex.Message); }
     }
 
     private void Filter_Changed(object sender, SelectionChangedEventArgs e)

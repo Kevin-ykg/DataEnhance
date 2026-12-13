@@ -22,6 +22,10 @@ internal sealed class PointPromptModel : IDisposable
     private static readonly float[] Mean = [.485f, .456f, .406f];
     private static readonly float[] Std = [.229f, .224f, .225f];
     private readonly InferenceSession _encoder, _decoder;
+    private float[]? _inputBuffer;
+    private byte[]? _rgbBuffer;
+    internal double EncodeMs { get; private set; }
+    internal double DecodeMs { get; private set; }
     private readonly object _sessionLock = new();
     private readonly string[] _featureNames;
     private readonly bool _sam2;
@@ -134,6 +138,8 @@ internal sealed class PointPromptModel : IDisposable
         lock (_sessionLock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            EncodeMs = DecodeMs = 0;
+            var timer = System.Diagnostics.Stopwatch.StartNew();
             Point anchor = prompts[0].Pixel;
             var region = smallTarget
                 ? usePinnedRegion ? PromptRegion(photo, prompts) : DetailRegion(photo, anchor)
@@ -141,7 +147,11 @@ internal sealed class PointPromptModel : IDisposable
             if (_cachedPhoto == null || !_cachedPhoto.TryGetTarget(out var cached) || !ReferenceEquals(cached, photo) ||
                 _smallTarget != smallTarget ||
                 (smallTarget && (usePinnedRegion ? _region != region : !InCachedDetailRegion(photo, anchor))))
+            {
                 Encode(photo, region, smallTarget);
+                EncodeMs = timer.Elapsed.TotalMilliseconds;
+            }
+            timer.Restart();
 
             var mapped = new Point[prompts.Length];
             var coordinates = new float[prompts.Length * 2];
@@ -167,13 +177,14 @@ internal sealed class PointPromptModel : IDisposable
             if (_emptyBoxes != null)
                 inputs.Add(_emptyBoxes);
             using var outputs = _decoder.Run(inputs);
+            DecodeMs = timer.Elapsed.TotalMilliseconds;
             var masks = outputs.Single(o => o.Name == "pred_masks").AsTensor<float>();
             float[] scores = outputs.Single(o => o.Name == "iou_scores").AsTensor<float>().ToArray();
             int width = masks.Dimensions[4], height = masks.Dimensions[3];
             if (masks.Dimensions[0] != 1 || masks.Dimensions[1] != 1 ||
                 scores.Length != masks.Dimensions[2] || width != 256 || height != 256)
                 throw new InvalidDataException("模型返回了不支持的掩码尺寸。");
-            float[] allMasks = masks.ToArray();
+            ReadOnlySpan<float> allMasks = masks is DenseTensor<float> dense ? dense.Buffer.Span : masks.ToArray();
             int area = width * height;
             // 与 OpenCV 的线性上采样对齐，在点击所在像素检查前景。
             Point[] pixels = mapped.Select(p => new Point((Math.Floor(p.X) + .5) * width / InputSize - .5,
@@ -181,7 +192,7 @@ internal sealed class PointPromptModel : IDisposable
             var candidates = new List<(int Index, float Score, int Foreground)>();
             for (int i = 0; i < scores.Length; i++)
             {
-                var logits = allMasks.AsSpan(i * area, area);
+                var logits = allMasks.Slice(i * area, area);
                 if (!float.IsFinite(scores[i]))
                     continue;
                 bool matches = true;
@@ -202,7 +213,7 @@ internal sealed class PointPromptModel : IDisposable
             float gap = smallTarget ? .18f : .045f;
             var choice = candidates.Where(candidate => candidate.Score >= best - gap)
                 .OrderBy(candidate => candidate.Foreground).ThenByDescending(candidate => candidate.Score).First();
-            return new(allMasks.AsSpan(choice.Index * area, area).ToArray(), width, height, _width, _height, mapped[0], _region);
+            return new(allMasks.Slice(choice.Index * area, area).ToArray(), width, height, _width, _height, mapped[0], _region);
         }
     }
 
@@ -295,11 +306,12 @@ internal sealed class PointPromptModel : IDisposable
         resized = new FormatConvertedBitmap(resized, PixelFormats.Rgb24, null, 0);
         width = Math.Min(resized.PixelWidth, InputSize);
         height = Math.Min(resized.PixelHeight, InputSize);
-        var pixels = new byte[width * height * 3];
+        var pixels = _rgbBuffer ??= new byte[InputSize * InputSize * 3];
         resized.CopyPixels(new Int32Rect(0, 0, width, height), pixels, width * 3, 0);
         // SAM 2.1 缩放到正方形。SlimSAM 保持比例并对归一化后的右侧和底部补零。
         const int plane = InputSize * InputSize;
-        var input = new float[3 * plane];
+        var input = _inputBuffer ??= new float[3 * plane];
+        if (width != InputSize || height != InputSize) Array.Clear(input);
         for (int channel = 0; channel < 3; channel++)
             for (int y = 0; y < height; y++)
                 for (int x = 0; x < width; x++)
@@ -325,6 +337,8 @@ internal sealed class PointPromptModel : IDisposable
     {
         lock (_sessionLock)
         {
+            _rgbBuffer = null;
+            _inputBuffer = null;
             if (_disposed)
                 return;
             _disposed = true;

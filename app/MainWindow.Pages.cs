@@ -11,6 +11,8 @@ public sealed partial class MainWindow
 
     private sealed class Page
     {
+        public readonly Dictionary<string,string> Defaults = new();
+        public readonly List<Button> ResultLinks = [];
         public readonly List<UIElement> Inputs = new();
         public readonly Dictionary<string, TextBox> Fields = new();
         public readonly Dictionary<string, CheckBox> Checks = new();
@@ -20,6 +22,7 @@ public sealed partial class MainWindow
         public string TaskName => TaskSettings.Task.ToString();
         // Det、Seg、Obb 分别记录执行状态。重载路径会清除该页所有任务类型的记录。
         public readonly HashSet<string> ExecutedTasks = new(StringComparer.Ordinal);
+        public string SourceClasses = "";
         public Button? StartButton;
         public Button? TrialButton, ResultsButton, RetryButton, UseDatasetButton;
         public TextBox? ExecutionStatus;
@@ -74,6 +77,7 @@ public sealed partial class MainWindow
             page.Fields.Add(pathKey, path.Editor);
             path.PathReloaded += (_, _) =>
             {
+                if (pathKey is "images" or "labels") page.SourceClasses = "";
                 page.ExecutedTasks.Clear();
                 RefreshAction(page);
                 if (op == "preview")
@@ -88,6 +92,13 @@ public sealed partial class MainWindow
             string key = (string)number.Tag;
             page.Inputs.Add(number);
             page.Fields.Add(key, number.Editor);
+            page.Defaults[key] = number.Value;
+            var reset = new MenuItem { Header="恢复默认值 " + number.Value };
+            reset.Click += (_,_) => number.Editor.Text = page.Defaults[key];
+            number.Editor.ContextMenu = new ContextMenu();
+            number.Editor.ContextMenu.Items.Add(reset);
+            foreach (var command in new[]{System.Windows.Input.ApplicationCommands.Copy,System.Windows.Input.ApplicationCommands.Paste})
+                number.Editor.ContextMenu.Items.Add(new MenuItem { Command=command,CommandTarget=number.Editor });
             page.Rules.Add(key, (number.Title, number.Minimum, number.Maximum, number.Whole));
             return;
         }
@@ -95,14 +106,17 @@ public sealed partial class MainWindow
         {
             page.Inputs.Add(check);
             page.Checks.Add(checkKey, check);
+            page.Defaults[checkKey] = check.IsChecked == true ? "1" : "0";
         }
         else if (node is Button button && Equals(button.Tag, "start"))
             page.StartButton = button;
         else if (node is Button action)
         {
+            if (action.Tag is "reset" or "loadPreset" or "savePreset") page.Inputs.Add(action);
             switch (action.Tag)
             {
                 case "trial": page.TrialButton = action; break;
+                case "viewResult": case "splitResult": page.ResultLinks.Add(action); break;
                 case "results": page.ResultsButton = action; break;
                 case "retry": page.RetryButton = action; break;
                 case "useDataset": page.UseDatasetButton = action; break;
@@ -155,26 +169,32 @@ public sealed partial class MainWindow
 
     private void RefreshAction(Page page)
     {
+        if (page.UseDatasetButton != null) page.UseDatasetButton.IsEnabled = CanStartOperation && _annotationEditor.ActiveDataset != null;
         if (page.StartButton == null)
             return;
         string task = page.TaskName;
         bool executed = page.TrialButton == null && page.ExecutedTasks.Contains(task);
         bool idle = CanStartOperation;
+        foreach (var link in page.ResultLinks)
+        {
+            link.IsEnabled = idle && page.Reports.ContainsKey(task);
+            link.ToolTip = page.Reports.GetValueOrDefault(task)?.OutImages ?? "完成处理后可使用本次结果";
+        }
         page.StartButton.IsEnabled = !executed && idle;
         page.StartButton.ToolTip = _busy ? "已有任务在执行，请等待完成或停止后再启动。" :
             executed ? "已执行过。重新选择或修改路径后才能再次执行。" : null;
+        if (page.ResultsButton != null) page.ResultsButton.IsEnabled = idle && page.Reports.ContainsKey(task);
         if (page.ExecutionStatus != null)
         {
             bool running = _busy && ReferenceEquals(page, _activePage);
             string summary = page.Reports.TryGetValue(task, out var report) ? report.Summary : "";
             page.ExecutionStatus.Text = running ? "任务执行中 · 参数已锁定" :
-                executed ? "已执行 · 重新选择或修改文件路径后可再次执行" : summary;
+                executed ? summary + " · 重新选择路径后可再次执行" : summary;
             page.ExecutionStatus.Visibility = page.ExecutionStatus.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
         if (page.TrialButton != null)
         {
             page.TrialButton.IsEnabled = idle;
-            page.ResultsButton!.IsEnabled = idle && page.Reports.ContainsKey(task);
             page.RetryButton!.IsEnabled = idle && page.Retry.TryGetValue(task, out var retry) && retry.Failures.Count > 0;
             page.UseDatasetButton!.IsEnabled = idle && _annotationEditor.ActiveDataset != null;
             page.UseDatasetButton.ToolTip = "带入当前标注的目录和任务类型。单张图像使用所在目录。";
@@ -185,13 +205,23 @@ public sealed partial class MainWindow
     {
         if (_annotationEditor.ActiveDataset is not { } current)
             return;
+        if (!_annotationEditor.AllowDiskRead()) return;
         var options = current.Options;
+        if (op == "preview")
+        {
+            _paths.IsExpanded = true;
+            page.Fields["single"].Text = Directory.Exists(options.Source) ? "" : options.Source;
+            page.Fields["classes"].Text = _annotationEditor.CurrentClasses;
+        }
+        else if (!Directory.Exists(options.Source) && MessageBox.Show("已打开单张图像，将处理其所在目录的全部图像。继续？",
+            "确认处理范围",MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
         page.TaskSettings.SetOptions(options);
         page.Fields["images"].Text = Directory.Exists(options.Source)
             ? options.Source : Path.GetDirectoryName(options.Source)!;
         page.Fields["labels"].Text = current.Labels;
         page.Checks["recursive"].IsChecked = options.Recursive && Directory.Exists(options.Source);
-        TryAutoOutputs(page, op);
+        page.SourceClasses = _annotationEditor.CurrentClasses;
+        if (op != "preview") TryAutoOutputs(page, op);
     }
 
     // 同时考虑批处理和预览的状态，避免一方结束时解锁另一方正在使用的输入。

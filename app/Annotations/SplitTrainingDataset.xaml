@@ -1,8 +1,9 @@
-﻿<UserControl x:Class="DataEnhance.Annotations.SplitTrainingDataset" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:c="clr-namespace:DataEnhance.Controls">
+<UserControl x:Class="DataEnhance.Annotations.SplitTrainingDataset" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:c="clr-namespace:DataEnhance.Controls">
     <DockPanel>
         <Border DockPanel.Dock="Bottom" Style="{DynamicResource WorkspaceFooter}">
             <StackPanel>
                 <WrapPanel HorizontalAlignment="Right">
+                    <Button x:Name="PreviewSplit" Content="预览分布" Click="Export_Click" Style="{DynamicResource WorkspaceSecondary}" />
                     <Button x:Name="CancelSplit" Content="停止划分" Click="Cancel_Click" IsEnabled="False" Style="{DynamicResource WorkspaceSecondary}" />
                     <Button x:Name="ExportSplit" Content="划分并导出" Click="Export_Click" Style="{DynamicResource WorkspaceAction}" />
                 </WrapPanel>
@@ -19,7 +20,8 @@
                             <Button x:Name="UseCurrent" Content="带入当前标注数据" Click="UseCurrent_Click" Style="{DynamicResource WorkspaceSecondary}" />
                             <Button x:Name="RemoveSource" Content="移除来源" Click="RemoveSource_Click" Style="{DynamicResource WorkspaceSecondary}" />
                         </WrapPanel>
-                        <ListBox x:Name="SourceList" Height="136" AutomationProperties.Name="划分来源" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                        <Grid>
+                        <ListBox x:Name="SourceList" Height="136" Background="#F9FBFE" BorderBrush="#CBD8E8" AutomationProperties.Name="划分来源" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                             <ListBox.ItemContainerStyle>
                                 <Style TargetType="ListBoxItem">
                                     <Setter Property="AutomationProperties.Name" Value="{Binding Caption}" />
@@ -31,11 +33,35 @@
                                 </DataTemplate>
                             </ListBox.ItemTemplate>
                         </ListBox>
+                        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" IsHitTestVisible="False">
+                            <StackPanel.Style>
+                                <Style TargetType="StackPanel">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding HasItems, ElementName=SourceList}" Value="True">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </StackPanel.Style>
+                            <TextBlock Foreground="#294C72" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Center" Text="添加第一个数据来源"/>
+                            <TextBlock Foreground="#5B708A" Margin="8,5" TextWrapping="Wrap" Text="先选择原图和标签，或从标注页带入。处理结果可从裁切和增强页加入。"/>
+                        </StackPanel>
+                        </Grid>
                         <TextBlock Margin="2,5,0,9" TextWrapping="Wrap" Foreground="#536777" Text="可加入原图、裁片和增强图。同一次划分须使用同一种任务类型。导出使用已保存的标签，空 TXT 保留为负样本。" />
                     </StackPanel>
                 </GroupBox>
                 <GroupBox Header="划分设置" Style="{DynamicResource WorkspaceGroup}">
                     <StackPanel>
+                        <WrapPanel>
+                        <TextBlock Text="验证集样本范围" VerticalAlignment="Center" Margin="4,0,10,0"/>
+                        <ComboBox x:Name="ScopePicker" Width="196" SelectedIndex="0" AutomationProperties.Name="验证集样本范围">
+                            <ComboBoxItem Tag="Originals" Content="仅原始图像"/>
+                            <ComboBoxItem Tag="OriginalsAndTiles" Content="原始图像和裁切图"/>
+                            <ComboBoxItem Tag="Tiles" Content="仅裁切图"/>
+                            <ComboBoxItem Tag="All" Content="全部图像"/>
+                        </ComboBox>
+                        </WrapPanel>
+                        <TextBlock Foreground="#506983" TextWrapping="Wrap" Margin="4,6" Text="只有选择“全部图像”时，验证集才会包含增强图和增强流程复制图。训练集与验证集按原始图像来源分组，同一原图及其派生图不会跨集合。验证组中不符合所选范围的样本将从本次导出中排除，原始文件不受影响。"/>
                         <c:PathField x:Name="Destination" Title="输出位置" Kind="dir" Placeholder="在所选目录下生成一个独立的数据集" />
                         <WrapPanel Margin="0,8,0,0">
                             <TextBlock Text="训练集比例（按原图组）" VerticalAlignment="Center" Margin="4,0,5,0" />
@@ -46,6 +72,7 @@
                         </WrapPanel>
                     </StackPanel>
                 </GroupBox>
+                <TextBlock x:Name="Overview" Margin="14,8" TextWrapping="Wrap" Foreground="#244564"/>
             </StackPanel>
         </ScrollViewer>
     </DockPanel>

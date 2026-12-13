@@ -4,8 +4,8 @@
     <SolidColorBrush x:Key="WorkspaceInk" Color="#203A52" />
     <SolidColorBrush x:Key="WorkspaceMuted" Color="#52697F" />
     <SolidColorBrush x:Key="WorkspaceStroke" Color="#D2DCE7" />
-    <SolidColorBrush x:Key="WorkspaceTint" Color="#E9F3FE" />
-    <SolidColorBrush x:Key="WorkspaceSlate" Color="#405E78" />
+    <SolidColorBrush x:Key="WorkspaceTint" Color="#E4EEFF" />
+    <SolidColorBrush x:Key="WorkspaceSlate" Color="#405978" />
 
     <Style x:Key="WorkspaceCard" TargetType="Border">
         <Setter Property="Background" Value="White" />
@@ -17,6 +17,10 @@
     <Style x:Key="WorkspaceFooter" TargetType="Border" BasedOn="{StaticResource WorkspaceCard}">
         <Setter Property="Padding" Value="9,4" />
         <Setter Property="Margin" Value="0,8,0,0" />
+    </Style>
+    <Style x:Key="UtilityButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+        <Setter Property="Background" Value="#E9F1FC"/>
+        <Setter Property="Foreground" Value="#225388"/>
     </Style>
     <Style x:Key="WorkspaceSecondary" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
         <Setter Property="Background" Value="{StaticResource WorkspaceSlate}" />
@@ -42,10 +46,10 @@
                     <Border Style="{StaticResource WorkspaceCard}" Padding="0">
                         <DockPanel>
                             <Border DockPanel.Dock="Top" BorderBrush="{StaticResource WorkspaceStroke}"
-                                    BorderThickness="0,0,0,1" Background="#F7FAFC" CornerRadius="6,6,0,0" Padding="13,8">
+                                    BorderThickness="0,0,0,1" Background="#F7FAFC" CornerRadius="6,6,0,0" Padding="13,6">
                                 <ContentPresenter ContentSource="Header" RecognizesAccessKey="True" />
                             </Border>
-                            <ContentPresenter Margin="{TemplateBinding Padding}" />
+                            <ContentPresenter Margin="{TemplateBinding Padding}" TextElement.FontWeight="Normal" />
                         </DockPanel>
                     </Border>
                 </ControlTemplate>
@@ -73,10 +77,11 @@
                                   StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
                                   Stroke="{TemplateBinding Foreground}" Margin="0,0,6,0" VerticalAlignment="Center"
                                   Data="M 2,2 H 14 V 14 H 2 Z M 6,10 L 11,5" />
-                            <ContentPresenter ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center" />
+                            <ContentPresenter x:Name="TabCaption" ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center" />
                         </StackPanel>
                     </Border>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="Header" Value="划分数据集"><Setter TargetName="PageIcon" Property="Data" Value="M 2,8 H 7 V 3 H 14 M 7,8 V 13 H 14"/></Trigger>
                         <Trigger Property="Tag" Value="export">
                             <Setter TargetName="PageIcon" Property="Data" Value="M 2,3 H 7 M 2,3 V 13 H 7 M 6,8 H 14 M 11,5 L 14,8 11,11" />
                         </Trigger>
@@ -95,9 +100,14 @@
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="TabBackground" Property="Background" Value="#F0F5FA" />
                         </Trigger>
+                        <DataTrigger Binding="{Binding Tag, RelativeSource={RelativeSource AncestorType=TabControl}}" Value="compact">
+                            <Setter Property="Padding" Value="4,7"/>
+                            <Setter TargetName="PageIcon" Property="Visibility" Value="Collapsed"/>
+                            <Setter TargetName="TabCaption" Property="TextElement.FontSize" Value="12"/>
+                        </DataTrigger>
                         <Trigger Property="IsSelected" Value="True">
                             <Setter Property="Foreground" Value="{DynamicResource Blue}" />
-                            <Setter Property="FontWeight" Value="SemiBold" />
+                            <Setter TargetName="TabCaption" Property="TextElement.FontWeight" Value="SemiBold" />
                             <Setter TargetName="TabBackground" Property="Background" Value="{StaticResource WorkspaceTint}" />
                         </Trigger>
                         <Trigger Property="IsKeyboardFocused" Value="True">
@@ -119,11 +129,20 @@
                 <ControlTemplate TargetType="TabControl">
                     <DockPanel KeyboardNavigation.TabNavigation="Local">
                         <Border DockPanel.Dock="Top" Style="{StaticResource WorkspaceCard}" Padding="6,5,3,2" Margin="0,0,0,7">
-                            <TabPanel IsItemsHost="True" KeyboardNavigation.TabIndex="0" />
+                            <DockPanel>
+                                <StackPanel Orientation="Horizontal" Margin="6,0,18,3" VerticalAlignment="Center">
+                                    <Image Source="/DataEnhance;component/Assets/DataEnhance.png" Width="24" Height="24"/>
+                                    <TextBlock x:Name="Brand" Text="DataEnhance" Foreground="#152E50" FontSize="17" FontWeight="Bold" VerticalAlignment="Center" Margin="7,0,0,0"/>
+                                </StackPanel>
+                                <WrapPanel IsItemsHost="True" KeyboardNavigation.TabIndex="0" />
+                            </DockPanel>
                         </Border>
                         <ContentPresenter x:Name="PART_SelectedContentHost" ContentSource="SelectedContent"
                                           KeyboardNavigation.TabIndex="1" />
                     </DockPanel>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="Tag" Value="compact"><Setter TargetName="Brand" Property="Visibility" Value="Collapsed"/></Trigger>
+                    </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>

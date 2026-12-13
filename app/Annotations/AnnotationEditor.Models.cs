@@ -15,23 +15,24 @@ public partial class AnnotationEditor
     private bool _predicting, _predictNext;
     // 切图和清除候选会递增版本号，使已在运行的旧推理不能覆盖当前画布。
     private int _predictionRevision;
-    private int _candidateRound;
+    private int _candidateRound, _reviewTotal;
+    private string? _predictionTiming;
 
     private void UpdatePredictionActions()
     {
         bool usable = CanEdit && (_batchReview != null || _trainedModel?.Task == _dataset?.Options.Task);
         PredictTool.IsEnabled = CanEdit && !_loadingModel;
-        PredictAll.IsEnabled = usable && _tool == AnnotationTool.Model && _candidates.Length > 0 && !_predicting;
+        PredictAll.IsEnabled = usable && _tool == AnnotationTool.Model && _visibleCandidates.Length > 0 && !_predicting;
         AcceptCandidate.IsEnabled = RejectCandidate.IsEnabled = usable && _tool == AnnotationTool.Model &&
             !_predicting && CandidateList.SelectedIndex >= 0;
         ClearPredictions.IsEnabled = !_loading && (_candidates.Length > 0 || _predicting);
         PredictionConfidence.IsEnabled = !_loading && !_predicting;
         ClearPredictions.Content = _batchReview != null ? "拒绝剩余" : "清除候选";
-        PredictOptions.Visibility = _trainedModel == null && _batchReview == null ? Visibility.Collapsed : Visibility.Visible;
+        PredictOptions.Visibility = _tool != AnnotationTool.Model || (_trainedModel == null && _batchReview == null) ? Visibility.Collapsed : Visibility.Visible;
         ModelStatus.Text = _batchReview is { } review ? $"{review.ModelName} · 批量候选" :
             _trainedModel is { } model ? $"{Path.GetFileName(model.Path)} · {(_predicting ? "推理中…" : $"{_candidates.Length} 个候选")}" : "";
         ModelStatus.ToolTip = _batchReview is { } batch ? $"生成置信度 {batch.Confidence:G}" :
-            _trainedModel is { } active ? $"{active.Path}\n{active.Runtime}" : "";
+            _trainedModel is { } active ? $"{active.Path}\n{active.Runtime}\n{_predictionTiming}" : "";
         UpdateBatchPredictionActions();
     }
 
@@ -84,6 +85,7 @@ public partial class AnnotationEditor
             return;
 
         var dataset = _dataset!;
+        int requestedRevision = _predictionRevision;
         using var load = BeginModelLoad("检查 Python 环境");
         try
         {
@@ -100,8 +102,15 @@ public partial class AnnotationEditor
             }
             _trainedModel?.Dispose();
             _trainedModel = model;
-            if (_batchReview == null)
-                ClearModelCandidates();
+            if (requestedRevision != _predictionRevision)
+            {
+                ShowNote("模型已加载，保留当前标注工具。");
+                return;
+            }
+            if (BatchDecisionsChanged) return;
+            PauseBatchReview();
+            if (ImageFilter.SelectedIndex is 5 or 6) ImageFilter.SelectedIndex = 0;
+            ClearModelCandidates();
             ShowNote("已加载 " + model.Runtime);
         }
         catch (OperationCanceledException) when (load.IsCancellationRequested)
@@ -131,12 +140,14 @@ public partial class AnnotationEditor
     {
         if (!CanEdit || _loadingModel)
             return;
-        if (_batchReview != null)
+        if (BatchDecisionsChanged)
         {
-            SetTool(AnnotationTool.Model);
-            ObjectTabs.SelectedItem = CandidatesTab;
+            ShowNote("请先完成当前图的复核，再进行单图推理。", true);
             return;
         }
+        PauseBatchReview();
+        if (ImageFilter.SelectedIndex is 5 or 6) ImageFilter.SelectedIndex = 0;
+        UpdateButtons();
         if (_trainedModel?.Task != _dataset!.Options.Task)
         {
             await BrowseTrainedModel();
@@ -149,7 +160,7 @@ public partial class AnnotationEditor
     private void StartAutomaticPrediction()
     {
         if (_tool == AnnotationTool.Model && AutoPredict.IsChecked == true && _dataset != null &&
-            _dataset.Images[_imageIndex].BatchReview == null)
+            (_pauseBatchReview || _dataset.Images[_imageIndex].BatchReview == null))
             _ = RunModelPrediction();
     }
 
@@ -175,13 +186,17 @@ public partial class AnnotationEditor
         ShowNote("正在推理当前图像…");
         try
         {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
             var candidates = await model.Predict(image, size, confidence);
+            double predictMs = watch.Elapsed.TotalMilliseconds;
             if (_closed || revision != _predictionRevision || _tool != AnnotationTool.Model)
                 return;
             _candidates = WithoutExactMatches(candidates);
+            _reviewTotal = _candidates.Length;
             RefreshCandidateList();
             if (_candidates.Length > 0)
                 ObjectTabs.SelectedItem = CandidatesTab;
+            _predictionTiming = $"推理及传输 {predictMs:F1} ms · 候选整理 {watch.Elapsed.TotalMilliseconds - predictMs:F1} ms";
             ShowNote(_candidates.Length > 0 ? $"待复核 {_candidates.Length} 个候选 · Enter 采纳 · Delete 拒绝" :
                 candidates.Length == 0 ? "当前置信度下没有有效候选。" : "候选均与已标对象重复。");
         }
@@ -227,6 +242,8 @@ public partial class AnnotationEditor
     {
         _predictionRevision++;
         _candidateRound++;
+        _reviewTotal = 0;
+        _predictionTiming = null;
         _predictNext = false;
         _candidates = [];
         RefreshCandidateList();
@@ -309,15 +326,30 @@ public partial class AnnotationEditor
         return union > 0 ? shared / union : 0;
     }
 
+    private ModelCandidate[] _visibleCandidates = [];
+    private int ActualIndex(int i) => i < 0 || i >= _visibleCandidates.Length ? -1 :
+        Array.FindIndex(_candidates, c => ReferenceEquals(c, _visibleCandidates[i]));
+    private void FilterCandidates(object sender, TextChangedEventArgs e)
+    {
+        if (CandidateList != null) { RefreshCandidateList(); UpdatePredictionActions(); }
+    }
+
     private void RefreshCandidateList()
     {
-        if (_candidates.Length == 0 && CandidateList.Items.Count == 0)
-            return;
+        var filter = CandidateClass.Text.Trim();
+        double score = 0;
+        bool valid = string.IsNullOrWhiteSpace(MinScore.Text) ||
+            double.TryParse(MinScore.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out score) && score is >= 0 and <= 1;
+        if (!valid) score = double.PositiveInfinity;
+        ReviewProgress.Text = valid ? $"已审 {Math.Max(0, _reviewTotal - _candidates.Length)}/{_reviewTotal}" : "分数须为 0～1";
+        ReviewProgress.Foreground = valid ? System.Windows.Media.Brushes.SlateGray : System.Windows.Media.Brushes.Firebrick;
+        _visibleCandidates = _candidates.Where(c => c.Score >= score && (filter.Length == 0 ||
+            c.ClassId.ToString() == filter || c.Name?.Contains(filter,StringComparison.OrdinalIgnoreCase) == true)).ToArray();
         int index = CandidateList.SelectedIndex;
         var selected = (CandidateList.SelectedItem as CandidateRow)?.Candidate;
         bool synchronizing = _synchronizing;
         _synchronizing = true;
-        CandidateList.ItemsSource = _candidates.Select(candidate =>
+        CandidateList.ItemsSource = _visibleCandidates.Select(candidate =>
         {
             int? mapped = ResolveClass(candidate, []);
             var match = mapped is int id ? MatchCandidate(candidate.Vertices, id, _shapes) : CandidateMatch.None;
@@ -328,15 +360,16 @@ public partial class AnnotationEditor
                 _ => ""
             };
             string name = candidate.Name ?? candidate.ClassId.ToString(CultureInfo.InvariantCulture);
-            return new CandidateRow(candidate, $"{candidate.Score:P0} · {name}{warning}");
+            return new CandidateRow(candidate, $"{candidate.ScoreText} · {name}{warning}");
         }).ToArray();
-        int previous = Array.FindIndex(_candidates, candidate => ReferenceEquals(candidate, selected));
-        CandidateList.SelectedIndex = previous >= 0 ? previous : Math.Min(Math.Max(index, 0), _candidates.Length - 1);
+        int previous = Array.FindIndex(_visibleCandidates, candidate => ReferenceEquals(candidate, selected));
+        CandidateList.SelectedIndex = previous >= 0 ? previous : Math.Min(Math.Max(index, 0), _visibleCandidates.Length - 1);
         if (CandidateList.SelectedItem != null)
             CandidateList.ScrollIntoView(CandidateList.SelectedItem);
         _synchronizing = synchronizing;
-        CandidateHeading.Text = $"待复核候选 · {_candidates.Length}";
-        Surface.SetModelCandidates(_candidates, CandidateList.SelectedIndex);
+        CandidateHeading.Text = _candidates.Length == 0 ? "模型候选" :
+            _visibleCandidates.Length == _candidates.Length ? $"待复核候选 · {_candidates.Length}" : $"待复核 · {_visibleCandidates.Length}/{_candidates.Length}";
+        Surface.SetModelCandidates(_visibleCandidates, CandidateList.SelectedIndex);
     }
 
     private void Candidate_Changed(object sender, SelectionChangedEventArgs e)
@@ -345,7 +378,7 @@ public partial class AnnotationEditor
             return;
         if (_tool != AnnotationTool.Model && CandidateList.SelectedItem is CandidateRow)
             SetTool(AnnotationTool.Model, focus: false);
-        Surface.SetModelCandidates(_candidates, CandidateList.SelectedIndex, center: true);
+        Surface.SetModelCandidates(_visibleCandidates, CandidateList.SelectedIndex, center: true);
         UpdatePredictionActions();
     }
 
@@ -354,25 +387,23 @@ public partial class AnnotationEditor
         if (!ReferenceEquals(e.Source, ObjectTabs))
             return;
         bool reviewing = ReferenceEquals(ObjectTabs.SelectedItem, CandidatesTab);
-        // 紧凑窗口也为候选留出数行，空间不足时由右栏整体滚动。
-        ObjectsRow.MinHeight = reviewing ? 120 : 64;
         if (!reviewing || CandidateList?.SelectedIndex is not >= 0)
             return;
         if (_tool != AnnotationTool.Model)
             SetTool(AnnotationTool.Model, focus: false);
-        Surface.SetModelCandidates(_candidates, CandidateList.SelectedIndex, center: true);
+        Surface.SetModelCandidates(_visibleCandidates, CandidateList.SelectedIndex);
     }
 
     private void RejectSelectedCandidate()
     {
-        int index = CandidateList.SelectedIndex;
+        int index = ActualIndex(CandidateList.SelectedIndex);
         if (!CanEdit || _tool != AnnotationTool.Model || _predicting || index < 0)
             return;
         Commit(_shapes, _selected, _candidates.Where((_, i) => i != index).ToArray());
         ShowNote("已拒绝候选 · Ctrl+Z 可撤销。");
     }
 
-    private void AcceptModelCandidate(int index) => AcceptPredictions([index], allowOverlap: true);
+    private void AcceptModelCandidate(int index) => AcceptPredictions([ActualIndex(index)], allowOverlap: true);
 
     private void AcceptPredictions(IEnumerable<int> indices, bool allowOverlap)
     {
@@ -468,7 +499,7 @@ public partial class AnnotationEditor
     private async void LoadTrainedModel_Click(object sender, RoutedEventArgs e) => await BrowseTrainedModel();
     private async void Predict_Click(object sender, RoutedEventArgs e) => await ActivateDetector();
     private void PredictAll_Click(object sender, RoutedEventArgs e) =>
-        AcceptPredictions(Enumerable.Range(0, _candidates.Length), allowOverlap: false);
+        AcceptPredictions(Enumerable.Range(0, _visibleCandidates.Length).Select(ActualIndex), allowOverlap: false);
     private void AcceptCandidate_Click(object sender, RoutedEventArgs e) => AcceptModelCandidate(CandidateList.SelectedIndex);
     private void RejectCandidate_Click(object sender, RoutedEventArgs e) => RejectSelectedCandidate();
     private void UseCurrentCategory_Changed(object sender, RoutedEventArgs e) => RefreshCandidateList();
@@ -476,10 +507,10 @@ public partial class AnnotationEditor
     {
         if (_batchReview != null)
         {
-            if (CanEdit && _candidates.Length > 0)
+            if (CanEdit && _visibleCandidates.Length > 0)
             {
-                Commit(_shapes, _selected, []);
-                ShowNote("已拒绝当前图像的剩余候选 · Ctrl+Z 可撤销。");
+                Commit(_shapes, _selected, _candidates.Except(_visibleCandidates, ReferenceEqualityComparer.Instance).Cast<ModelCandidate>().ToArray());
+                ShowNote("已拒绝筛选范围内的剩余候选 · Ctrl+Z 可撤销。");
             }
             return;
         }

@@ -13,14 +13,15 @@ public partial class AnnotationEditor
     private int _navigationIndex = -1;
     private sealed record PhotoPrefetch(AnnotationDataset Dataset, int Index, CancellationTokenSource Cancellation,
                                        Task<PrefetchedPhoto?> Work);
-    private sealed record PrefetchedPhoto(BitmapSource Photo, BatchImageStamp Stamp);
+    private sealed record PrefetchedPhoto(BitmapSource Photo, BatchImageStamp Stamp, BitmapSource? Overview);
     private PhotoPrefetch? _prefetch;
     private readonly SemaphoreSlim _prefetchGate = new(1);
     internal (AnnotationOptions Options, string Labels)? ActiveDataset =>
         _dataset is AnnotationDataset dataset ? (dataset.Options, dataset.Labels) : null;
+    internal string CurrentClasses => _dataset != null && File.Exists(_dataset.ClassPath) ? _dataset.ClassPath : "";
     internal event Action? ActiveDatasetChanged;
 
-    private static BitmapSource DecodePhoto(string path)
+    internal static BitmapSource DecodePhoto(string path)
     {
         using var stream = File.OpenRead(path);
         var bitmap = new BitmapImage();
@@ -41,7 +42,9 @@ public partial class AnnotationEditor
         pending.Cancellation.Dispose();
     }
 
-    private void PrefetchAdjacent(int direction)
+    private void PrefetchAdjacent(int direction) => ScheduleAdjacent(direction, -1, null);
+
+    private void ScheduleAdjacent(int direction, int previousIndex, ImageLoad? previous)
     {
         CancelPhotoPrefetch();
         if (_dataset is not AnnotationDataset dataset || _closed)
@@ -54,27 +57,59 @@ public partial class AnnotationEditor
         string path = dataset.Images[index].Path;
         var cancellation = new CancellationTokenSource();
         var token = cancellation.Token;
+        // 到达列表边缘或只剩两张筛选结果时，可以复用刚离开的照片。进入时仍检查版本并重新读取 TXT。
+        if (index == previousIndex && previous?.Photo is { } last && previous.Stamp is { } lastStamp)
+        {
+            long pixels = (long)last.PixelWidth * last.PixelHeight;
+            long bytes = pixels * Math.Max(4, (last.Format.BitsPerPixel + 7) / 8);
+            if (previous.Overview is { } small) bytes += (long)small.PixelWidth * small.PixelHeight * 4;
+            if (bytes <= 64L << 20 && (previous.Overview != null || Math.Max(last.PixelWidth, last.PixelHeight) <= 2560))
+            {
+                var cached = new PrefetchedPhoto(last, lastStamp, previous.Overview);
+                _prefetch = new(dataset, index, cancellation, Task.FromResult<PrefetchedPhoto?>(cached));
+                return;
+            }
+        }
         var work = Task.Run(async () =>
         {
             bool entered = false;
             try
             {
                 // 已失效的 WIC 解码可能尚未返回。等待它释放资源，始终只后台解码一张。
+                await Task.Delay(25, token).ConfigureAwait(false);
                 await _prefetchGate.WaitAsync(token).ConfigureAwait(false);
                 entered = true;
                 var stamp = BatchImageStamp.Read(path);
+                long pixelBudget;
                 using (var stream = File.OpenRead(path))
                 {
                     var frame = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation,
                         BitmapCacheOption.None).Frames[0];
                     long bytesPerPixel = Math.Max(4, (frame.Format.BitsPerPixel + 7) / 8);
-                    if ((long)frame.PixelWidth * frame.PixelHeight > (64L << 20) / bytesPerPixel)
-                        return null;
+                    pixelBudget = (64L << 20) - (long)frame.PixelWidth * frame.PixelHeight * bytesPerPixel;
+                    if (pixelBudget < 0) return null;
                 }
                 if (token.IsCancellationRequested)
                     return null;
                 var photo = DecodePhoto(path);
-                return !token.IsCancellationRequested && stamp == BatchImageStamp.Read(path) ? new PrefetchedPhoto(photo, stamp) : null;
+                // 预读时一并缓存适应窗口的显示图。几何、推理和放大始终使用原始分辨率。
+                BitmapSource? overview = null;
+                if (!token.IsCancellationRequested && pixelBudget >= 12L << 20 &&
+                    Math.Max(photo.PixelWidth, photo.PixelHeight) > 2560 && photo.Format.BitsPerPixel <= 32)
+                {
+                    using var input = File.OpenRead(path);
+                    var small = new BitmapImage();
+                    small.BeginInit();
+                    small.CacheOption = BitmapCacheOption.OnLoad;
+                    small.StreamSource = input;
+                    if (photo.PixelWidth >= photo.PixelHeight) small.DecodePixelWidth = 1664;
+                    else small.DecodePixelHeight = 1664;
+                    small.EndInit();
+                    small.Freeze();
+                    overview = small;
+                }
+                return !token.IsCancellationRequested && stamp == BatchImageStamp.Read(path)
+                    ? new PrefetchedPhoto(photo, stamp, overview) : null;
             }
             catch (Exception)
             {
@@ -160,7 +195,20 @@ public partial class AnnotationEditor
             UpdateButtons();
     }
 
-    private void ImageSearch_Changed(object sender, TextChangedEventArgs e) => RefreshImageFilter();
+    private readonly System.Windows.Threading.DispatcherTimer _searchTimer = new() { Interval = TimeSpan.FromMilliseconds(150) };
+    private void ImageSearch_Changed(object sender, TextChangedEventArgs e)
+    {
+        _searchTimer.Stop();
+        if (_dataset?.Images.Length is not > 1000 || ImageSearch.Text.Length == 0) { RefreshImageFilter(); return; }
+        _searchTimer.Tick -= ApplySearch;
+        _searchTimer.Tick += ApplySearch;
+        _searchTimer.Start();
+    }
+    private void ApplySearch(object? sender, EventArgs e)
+    {
+        _searchTimer.Stop();
+        if (!_closed) RefreshImageFilter();
+    }
 
     private void ImageFilter_Changed(object sender, SelectionChangedEventArgs e)
     {
@@ -193,7 +241,7 @@ public partial class AnnotationEditor
                         using var stream = File.OpenRead(image.Path);
                         var frame = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation,
                             BitmapCacheOption.None).Frames[0];
-                        var label = YoloAnnotationFile.Read(image.Label, new Size(frame.PixelWidth, frame.PixelHeight), dataset.Options);
+                        var label = YoloAnnotationFile.Read(image.Label, new Size(frame.PixelWidth, frame.PixelHeight), dataset.Options, inspection.Token);
                         results[i] = GetImageState(label, false);
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException
@@ -208,6 +256,8 @@ public partial class AnnotationEditor
                 return;
             for (int i = 0; i < images.Length; i++)
             {
+                if (i % 256 == 255) await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+                if (_closed || inspection.IsCancellationRequested) return;
                 var (image, revision) = images[i];
                 if (image.Revision == revision && image.Index != _imageIndex)
                     image.SetState(states[i]);

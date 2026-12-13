@@ -9,7 +9,12 @@
             <c:CopyableText x:Name="Summary" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" />
             <c:CopyableText x:Name="Scope" TextWrapping="Wrap" Foreground="#536777" Margin="0,3,0,2" />
             <c:CopyableText x:Name="ImageFormats" Foreground="#536777" TextWrapping="Wrap" />
+            <Expander Header="分布统计" Margin="0,4">
+                <ScrollViewer MaxHeight="110" VerticalScrollBarVisibility="Auto"><TextBlock x:Name="Statistics" TextWrapping="Wrap"/></ScrollViewer>
+            </Expander>
             <WrapPanel Margin="0,6,0,0">
+                <Button Content="导出 CSV" Click="Csv_Click"/>
+                <Button Content="转到标注" Click="Edit_Click"/>
                 <TextBlock Text="记录类型" Margin="0,0,5,0" VerticalAlignment="Center" />
                 <ComboBox x:Name="Filter" MinWidth="200" AutomationProperties.Name="质检记录筛选" SelectionChanged="Filter_Changed" />
             </WrapPanel>
@@ -21,7 +26,7 @@
                 <ColumnDefinition Width="7" />
                 <ColumnDefinition Width="2*" MinWidth="225" />
             </Grid.ColumnDefinitions>
-            <DataGrid x:Name="Issues" IsReadOnly="True" AutoGenerateColumns="False" SelectionMode="Single"
+            <DataGrid MouseDoubleClick="Edit_Click" x:Name="Issues" IsReadOnly="True" AutoGenerateColumns="False" SelectionMode="Single"
                       CanUserAddRows="False" EnableRowVirtualization="True" SelectionChanged="Issue_Changed"
                       AutomationProperties.Name="质检记录">
                 <DataGrid.Columns>

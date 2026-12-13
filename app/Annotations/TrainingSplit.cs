@@ -8,14 +8,34 @@ using System.Windows;
 
 namespace DataEnhance.Annotations;
 
-internal sealed record TrainingSplitOptions(string Directory, double TrainFraction, int Seed);
+internal enum ValidationScope { Originals, OriginalsAndTiles, Tiles, All }
+
+internal sealed record TrainingSplitOptions(string Directory, double TrainFraction, int Seed)
+{
+    public ValidationScope Scope { get; init; } = ValidationScope.All;
+    public bool OriginalsOnly
+    {
+        get => Scope == ValidationScope.Originals;
+        init => Scope = value ? ValidationScope.Originals : ValidationScope.All;
+    }
+
+    internal bool Includes(string operation) => Scope switch
+    {
+        ValidationScope.Originals => operation == "original",
+        ValidationScope.OriginalsAndTiles => operation is "original" or "tile",
+        ValidationScope.Tiles => operation == "tile",
+        ValidationScope.All => true,
+        _ => throw new ArgumentOutOfRangeException(nameof(Scope))
+    };
+    internal string? ExpectedFingerprint { get; init; }
+}
 internal sealed record TrainingSplitResult(string Directory, int TrainImages, int ValidationImages, int TrainGroups,
     int ValidationGroups, int SkippedUnlabeled);
 
 internal static class TrainingSplit
 {
     private sealed record Input(AnnotationDataset Dataset, AnnotationImage Image, BatchImageStamp ImageStamp,
-        BatchImageStamp LabelStamp, ImageOrigin Origin, string Sha256, bool Positive);
+        BatchImageStamp LabelStamp, ImageOrigin Origin, string Sha256, bool Positive, int[] Categories, string LabelHash);
     private sealed record Group(string Id, int[] Members, bool Positive);
     private static readonly UTF8Encoding Utf8 = new(false);
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
@@ -23,6 +43,19 @@ internal static class TrainingSplit
     /// <summary>以原图连通分组为分配单位。暂存目录包含完整的训练和验证结果后才发布。</summary>
     internal static TrainingSplitResult Export(AnnotationOptions[] sources, TrainingSplitOptions options,
         IProgress<DatasetProgress>? progress, CancellationToken cancellation)
+        => Execute(sources, options, progress, cancellation, null)!;
+
+    internal sealed record Overview(string Text, string Fingerprint, int Excluded);
+    internal static Overview Preview(AnnotationOptions[] sources, TrainingSplitOptions options,
+        IProgress<DatasetProgress>? progress, CancellationToken cancellation)
+    {
+        Overview? overview = null;
+        Execute(sources, options, progress, cancellation, value => overview = value);
+        return overview!;
+    }
+
+    private static TrainingSplitResult? Execute(AnnotationOptions[] sources, TrainingSplitOptions options,
+        IProgress<DatasetProgress>? progress, CancellationToken cancellation, Action<Overview>? preview)
     {
         cancellation.ThrowIfCancellationRequested();
         if (sources.Length == 0 || sources.Any(source => source.Task != sources[0].Task))
@@ -95,7 +128,8 @@ internal static class TrainingSplit
                     string sha = HashFile(image.Path, cancellation);
                     var origin = ImageOrigin.Read(image.Path, sha);
                     CheckVersions(image, imageStamp, labelStamp);
-                    inputs.Add(new(dataset, image, imageStamp, labelStamp, origin, sha, frame.Shapes.Length > 0));
+                    inputs.Add(new(dataset, image, imageStamp, labelStamp, origin, sha, frame.Shapes.Length > 0,
+                        frame.Shapes.Select(s => s.ClassId).ToArray(), HashFile(image.Label, cancellation)));
                 }
                 Report(reading, ++scanned, total);
             }
@@ -106,7 +140,18 @@ internal static class TrainingSplit
             classes.TryAdd(id, $"class_{id}");
         var classIds = classes.Keys.Select((oldId, newId) => (oldId, newId)).ToDictionary(row => row.oldId, row => row.newId);
         var groups = BuildGroups(inputs, cancellation);
-        var (train, validation) = Assign(groups, options);
+        var (train, validation) = Assign(groups, options, inputs);
+        int excluded = 0;
+        if (options.Scope != ValidationScope.All)
+        {
+            for (int i = 0; i < validation.Count; i++)
+            {
+                var group = validation[i];
+                var kept = group.Members.Where(m => options.Includes(inputs[m].Origin.Operation)).ToArray();
+                excluded += group.Members.Length - kept.Length;
+                validation[i] = group with { Members = kept };
+            }
+        }
         var membership = new (string Group, string Split)[inputs.Count];
         foreach (var (split, assigned) in new[] { ("train", train), ("val", validation) })
             foreach (var group in assigned)
@@ -114,7 +159,40 @@ internal static class TrainingSplit
                     membership[index] = (group.Id, split);
 
         int trainImages = train.Sum(group => group.Members.Length);
-        int validationImages = inputs.Count - trainImages;
+        int validationImages = inputs.Count - trainImages - excluded;
+        if (preview != null || options.ExpectedFingerprint != null)
+        {
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            hash.AppendData(JsonSerializer.SerializeToUtf8Bytes(new { classes, skipped, options.Seed, options.TrainFraction, options.Scope }));
+            for (int i = 0; i < inputs.Count; i++)
+            {
+                var row = inputs[i];
+                hash.AppendData(JsonSerializer.SerializeToUtf8Bytes(new { row.Image.Path, row.Image.Label, row.ImageStamp,
+                    row.LabelStamp, row.Origin, row.Sha256, row.LabelHash, membership[i].Split }));
+            }
+            string fingerprint = Convert.ToHexString(hash.GetHashAndReset());
+            if (preview != null)
+            {
+                static string Distribution(IEnumerable<Input> samples)
+                {
+                    var n = samples.CountBy(r => r.Origin.Operation).ToDictionary();
+                    return $"原始图像 {n.GetValueOrDefault("original")} · 裁切图 {n.GetValueOrDefault("tile")} · " +
+                        $"增强图 {n.GetValueOrDefault("augment")} · 增强流程复制图 {n.GetValueOrDefault("augment-copy")}";
+                }
+                string Summary(string title, List<Group> selected)
+                {
+                    var rows = selected.SelectMany(g => g.Members).Select(m => inputs[m]).ToArray();
+                    var counts = rows.SelectMany(r => r.Categories).CountBy(id => id).ToDictionary();
+                    return $"{title}  {selected.Count} 组 · {rows.Length} 张 ({(double)rows.Length/(trainImages+validationImages):P1}) · 负样本 {rows.Count(r => !r.Positive)}\n" +
+                        Distribution(rows) + "\n" +
+                        string.Join("   ", classes.Select(c => $"{c.Value} {counts.GetValueOrDefault(c.Key)}" + (counts.ContainsKey(c.Key) ? "" : "（缺失）")));
+                }
+                preview(new($"{Summary("训练",train)}\n\n{Summary("验证",validation)}\n\n跳过未标注 {skipped} 张 · 验证组排除 {excluded} 张（不进入训练集）\n{Distribution(inputs.Where((_, i) => membership[i].Split == null))}", fingerprint, excluded));
+                return null;
+            }
+            if (options.ExpectedFingerprint != fingerprint)
+                throw new IOException("预览后输入或分组已变更，请重新预览。");
+        }
         Directory.CreateDirectory(staging);
         try
         {
@@ -130,6 +208,9 @@ internal static class TrainingSplit
                 {
                     cancellation.ThrowIfCancellationRequested();
                     var input = inputs[i];
+                    if (membership[i].Split == null) continue;
+                    if (HashFile(input.Image.Label, cancellation) != input.LabelHash)
+                        throw new IOException($"标签已变更：{input.Image.Label}");
                     var (group, split) = membership[i];
                     string name = (i + 1).ToString("D8", CultureInfo.InvariantCulture);
                     string imagePath = $"images/{split}/{name}{Path.GetExtension(input.Image.Path).ToLowerInvariant()}";
@@ -163,9 +244,8 @@ internal static class TrainingSplit
                     Report(writing, i + 1, inputs.Count);
                 }
             }
-            WriteMetadata(staging, options, sources[0].Task, classes, classIds, trainImages, validationImages, train, validation, skipped);
-            cancellation.ThrowIfCancellationRequested();
-            Directory.Move(staging, output);
+            WriteMetadata(staging, options, sources[0].Task, classes, classIds, trainImages, validationImages, train, validation, skipped, excluded);
+            Publish(staging, output, cancellation);
             return new(output, trainImages, validationImages, train.Count, validation.Count, skipped);
         }
         finally
@@ -177,6 +257,27 @@ internal static class TrainingSplit
                 try { Directory.Delete(staging, recursive: true); }
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
+            }
+        }
+    }
+
+    // Windows 目录句柄若未共享删除权限，短暂占用会导致改名失败。仅重试同卷改名，绝不覆盖。
+    private static void Publish(string staging, string output, CancellationToken cancellation)
+    {
+        for (int retry = 0; ; retry++)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            DatasetFiles.RequirePlainPath(staging);
+            try
+            {
+                Directory.Move(staging, output);
+                return;
+            }
+            catch (Exception ex) when (retry < 5 && (ex is IOException or UnauthorizedAccessException) &&
+                                       ((ex.HResult & 0xffff) is 5 or 32 or 33) &&
+                                       !Directory.Exists(output) && !File.Exists(output))
+            {
+                cancellation.WaitHandle.WaitOne(30 << retry);
             }
         }
     }
@@ -267,7 +368,7 @@ internal static class TrainingSplit
                 members.ToArray(), members.Any(index => samples[index].Positive))).ToArray();
     }
 
-    private static (List<Group> Train, List<Group> Validation) Assign(Group[] groups, TrainingSplitOptions options)
+    private static (List<Group> Train, List<Group> Validation) Assign(Group[] groups, TrainingSplitOptions options, List<Input> inputs)
     {
         if (groups.Length < 2)
             throw new InvalidOperationException("至少需要两个独立原图组。来源相同或图像字节相同的样本必须在同一集合。");
@@ -279,6 +380,35 @@ internal static class TrainingSplit
             1, groups.Length - 1);
         var train = ordered[..count].ToList();
         var validation = ordered[count..].ToList();
+        if (options.Scope != ValidationScope.All)
+        {
+            // 沿用旧版顺序，优先从末端选取符合范围的组。必须为训练保留至少一组正样本。
+            bool Eligible(Group g) => g.Members.Any(i => options.Includes(inputs[i].Origin.Operation));
+            bool PositiveEligible(Group g) => g.Members.Any(i => options.Includes(inputs[i].Origin.Operation) && inputs[i].Positive);
+            int needed = groups.Length - count;
+            var eligible = ordered.Reverse().Where(Eligible).ToArray();
+            if (eligible.Length < needed)
+                throw new InvalidOperationException($"验证集需要 {needed} 个符合所选范围且有标签的来源组，仅有 {eligible.Length} 组。请补充样本、调整验证集范围或修改比例。");
+            validation = eligible.Take(needed).ToList();
+            if (!validation.Any(PositiveEligible))
+            {
+                var positive = eligible.FirstOrDefault(PositiveEligible) ??
+                    throw new InvalidOperationException("所选验证集范围内没有正样本，请补充样本或调整范围。");
+                validation[^1] = positive;
+            }
+            var chosen = validation.ToHashSet();
+            train = ordered.Where(g => !chosen.Contains(g)).ToList();
+            if (!train.Any(g => g.Positive))
+            {
+                var spare = train.FindIndex(Eligible);
+                var swap = validation.FindIndex(g => g.Positive && !PositiveEligible(g));
+                if (swap < 0 && validation.Count(PositiveEligible) > 1) swap = validation.FindIndex(PositiveEligible);
+                if (swap < 0 || spare < 0)
+                    throw new InvalidOperationException("无法让训练和验证均包含正样本，请补充独立原图组或调整比例。");
+                (validation[swap], train[spare]) = (train[spare], validation[swap]);
+            }
+            return (train, validation);
+        }
         static void EnsurePositive(List<Group> target, List<Group> other)
         {
             if (target.Any(group => group.Positive))
@@ -294,7 +424,7 @@ internal static class TrainingSplit
 
     private static void WriteMetadata(string directory, TrainingSplitOptions options, AnnotationTask task,
         SortedDictionary<int, string> classes, Dictionary<int, int> ids, int trainImages, int validationImages,
-        List<Group> train, List<Group> validation, int skipped)
+        List<Group> train, List<Group> validation, int skipped, int excluded)
     {
         // 省略 path，Ultralytics 会按 data.yaml 所在目录解析相对路径，整个输出目录可移动。
         var yaml = new StringBuilder("train: images/train\nval: images/val\nnames:\n");
@@ -308,7 +438,7 @@ internal static class TrainingSplit
         }), Utf8);
         File.WriteAllText(Path.Combine(directory, "split-summary.json"), JsonSerializer.Serialize(new
         {
-            version = 1, task = task.ToString(), options.Seed, options.TrainFraction, skippedUnlabeled = skipped,
+            version = 1, task = task.ToString(), options.Seed, options.TrainFraction, options.OriginalsOnly, validationScope = options.Scope.ToString(), excluded, skippedUnlabeled = skipped,
             train = new { images = trainImages, groups = train.Count },
             val = new { images = validationImages, groups = validation.Count },
             classes = classes.Select(pair => new { sourceId = pair.Key, id = ids[pair.Key], name = pair.Value })

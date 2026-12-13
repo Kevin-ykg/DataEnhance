@@ -30,6 +30,23 @@ public partial class PathField : UserControl
     {
         InitializeComponent();
         UpdateWatermark();
+        Input.AllowDrop = true;
+        Input.PreviewDragOver += (_,e) =>
+        {
+            e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+            e.Handled = true;
+        };
+        Input.PreviewDrop += (_,e) =>
+        {
+            if (e.Data.GetData(DataFormats.FileDrop) is string[] { Length: 1 } paths)
+                Input.Text = paths[0];
+            e.Handled = true;
+        };
+        Input.ContextMenu = new ContextMenu();
+        var copy = new MenuItem {Header="复制完整路径"};
+        copy.Click += (_,_) => { Input.SelectAll(); Input.Copy(); };
+        Input.ContextMenu.Items.Add(copy);
+        Input.ContextMenu.Items.Add(new MenuItem {Header="粘贴",Command=System.Windows.Input.ApplicationCommands.Paste, CommandTarget=Input});
     }
 
     private void UpdateWatermark()
@@ -41,6 +58,7 @@ public partial class PathField : UserControl
     private void Input_TextChanged(object sender, TextChangedEventArgs e)
     {
         UpdateWatermark();
+        Input.ToolTip = Input.Text;
         PathReloaded?.Invoke(this, EventArgs.Empty);
     }
 

@@ -137,7 +137,7 @@ internal static class AnnotationGeometry
         };
     }
 
-    private static bool IsSimplePolygon(Point[] points)
+    internal static bool IsSimplePolygon(Point[] points)
     {
         for (int i = 0; i < points.Length; i++)
         {

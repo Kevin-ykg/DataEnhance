@@ -3,11 +3,13 @@ param(
     [Parameter(Mandatory)][string]$Baseline,
     [Parameter(Mandatory)][string]$TileFixture,
     [Parameter(Mandatory)][string]$AugmentFixture,
+    [switch]$Large,
     [string]$Candidate = (Join-Path (Split-Path $PSScriptRoot -Parent) 'release')
 )
 $ErrorActionPreference = 'Stop'
+$operations=if($Large){@('augment')}else{@('tile','augment')}
 $packages = @{
-    'V4.1' = (Resolve-Path -LiteralPath $Baseline).Path
+    'Baseline' = (Resolve-Path -LiteralPath $Baseline).Path
     'Release' = (Resolve-Path -LiteralPath $Candidate).Path
 }
 $fixtures = @{
@@ -20,13 +22,13 @@ Write-Host "THROUGHPUT RUN: $run"
 $measured = [Collections.Generic.List[object]]::new()
 $benchmark = Join-Path $PSScriptRoot 'ui_batch_benchmark.ps1'
 
-foreach ($op in 'tile','augment') {
+foreach ($op in $operations) {
     for ($round=1; $round -le 5; $round++) {
-        $order = if ($round % 2) { 'V4.1','Release' } else { 'Release','V4.1' }
+        $order = if ($round % 2) { 'Baseline','Release' } else { 'Release','Baseline' }
         foreach ($version in $order) {
             $before = Get-Date
             $log = Join-Path $run "$op-$round-$version.txt"
-            pwsh -NoProfile -Sta -File $benchmark -AppDirectory $packages[$version] -FixtureRoot $fixtures[$op] -Operation $op |
+            pwsh -NoProfile -Sta -File $benchmark -AppDirectory $packages[$version] -FixtureRoot $fixtures[$op] -Operation $op -Large:$Large |
                 Tee-Object -LiteralPath $log | Out-Host
             if ($LASTEXITCODE -ne 0) { throw "$op $round $version failed." }
             $case = Get-ChildItem $PSScriptRoot -Directory -Filter 'ui_batch_*' |
@@ -53,7 +55,7 @@ function Hash-List($files) {
     [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($rows -join [char]10))))
 }
 $inputRows = @{}
-foreach ($op in 'tile','augment') {
+foreach ($op in $operations) {
     $inputRows[$op] = @{}
     foreach ($path in Get-ChildItem -LiteralPath (Join-Path $fixtures[$op] 'images') -Filter '*.jpg' -File) {
         $inputRows[$op][$path.BaseName] = [pscustomobject]@{
@@ -84,12 +86,12 @@ $integrity = foreach ($row in $measured) {
 }
 $integrity | Export-Csv -LiteralPath (Join-Path $run 'integrity.csv')
 
-$summary = foreach ($op in 'tile','augment') {
+$summary = foreach ($op in $operations) {
     $rows = @($integrity | Where-Object Operation -eq $op)
     if (@($rows.ImageSHA256 | Sort-Object -Unique).Count -ne 1 -or @($rows.LabelSHA256 | Sort-Object -Unique).Count -ne 1) {
         throw "Image or label bytes changed between $op runs."
     }
-    $old = @($measured | Where-Object { $_.Operation -eq $op -and $_.Version -eq 'V4.1' } |
+    $old = @($measured | Where-Object { $_.Operation -eq $op -and $_.Version -eq 'Baseline' } |
         ForEach-Object { [double]$_.TaskSeconds } | Sort-Object)
     $current = @($measured | Where-Object { $_.Operation -eq $op -and $_.Version -eq 'Release' } |
         ForEach-Object { [double]$_.TaskSeconds } | Sort-Object)
@@ -101,5 +103,13 @@ $summary = foreach ($op in 'tile','augment') {
 }
 $summary | Export-Csv -LiteralPath (Join-Path $run 'summary.csv')
 $summary | Format-Table -AutoSize
-if ($summary.ThroughputPass -contains $false) { throw 'At least one operation did not reach 95% of V4.1 throughput.' }
-Write-Host "THROUGHPUT ACCEPTANCE PASSED: $run"
+if (!$Large -and $summary.ThroughputPass -contains $false) { throw 'At least one operation did not reach 95% of Baseline throughput.' }
+if ($Large) {
+    $private=@{}
+    foreach($version in 'Baseline','Release'){
+        $private[$version]=@($measured | Where-Object Version -eq $version | ForEach-Object {[double]$_.SampledPrivateMiB} | Sort-Object)[2]
+    }
+    $drop=[Math]::Round(100*(1-$private.Release/$private.Baseline),2)
+    Write-Host "LARGE MEMORY: -$drop% (median sampled peak private MiB) in $run"
+    if($drop -lt 20){throw 'Peak private memory did not decrease by 20%.'}
+} else { Write-Host "THROUGHPUT ACCEPTANCE PASSED: $run" }

@@ -102,6 +102,7 @@ function Set-Dataset([string]$parent,[switch]$Restore,[switch]$WithoutModel) {
     Invoke-Editor 'CancelPhotoPrefetch'
     $editorType.GetField('_dataset',$instance).SetValue($editor,$dataset)
     $editorType.GetField('_batchStore',$instance).SetValue($editor,$store)
+    $editorType.GetField('_pauseBatchReview',$instance).SetValue($editor,(!$Restore))
     $editorType.GetField('_trainedModel',$instance).SetValue($editor,$(if (!$WithoutModel) { $model }))
     $editor.FindName('ImageFilter').SelectedIndex = 0
     $editor.FindName('ImageList').ItemsSource = $datasetType.GetProperty('Images',$instance).GetValue($dataset)
@@ -201,8 +202,72 @@ try {
         $editor.FindName('ImageFilter').SelectedIndex = 0
         Assert (@(Find-Labels $suite).Count -eq 0) 'Resume wrote a label.'
 
+        $manualOptions=$optionsType.GetConstructors()[0].Invoke([object[]]@("$suite\images",'','',$task,$true,$false,$false))
+        Wait-Editor (Invoke-Editor 'OpenSource' @($manualOptions.PSObject.BaseObject,$null,$null))
+        $editor.FindName('PredictionConfidence').Text='1'
+        Wait-Editor (Invoke-Editor 'ActivateDetector')
+        Assert ($list.Items.Count -eq 0 -and $editor.FindName('ImageList').Tag -eq 'Collapsed') 'Single prediction reused stored candidates.'
+        $editor.FindName('PredictionConfidence').Text=$Confidence.ToString([Globalization.CultureInfo]::InvariantCulture)
+        Wait-Editor (Invoke-Editor 'ActivateDetector')
+        Assert ((Candidate-Geometry) -ceq $expected) 'Single inference ignored current threshold.'
+        Wait-Editor (Invoke-Editor 'Navigate' (,[int]1))
+        Assert ($list.Items.Count -eq 0) 'Unchecked auto-prediction ignored.'
         Set-Dataset $suite -Restore -WithoutModel
         Assert ((Candidate-Geometry) -ceq $expected) 'Reopening without a loaded model did not restore candidates.'
+        $draw = [Enum]::Parse($tool.GetType(),'Draw')
+        $activeTool = $editorType.GetField('_tool',$instance)
+        if ($AnnotationType -eq 'Det') {
+            # 同一组测试图片的矩形四角也是合法的 Seg 轮廓。分别写入隔离的 Seg 待审缓存。
+            $storeField = $editorType.GetField('_batchStore',$instance)
+            $detStore = $storeField.GetValue($editor)
+            $task = [Enum]::Parse($task.GetType(),'Seg')
+            Set-Dataset $suite -Restore -WithoutModel
+            $segStore = $storeField.GetValue($editor)
+            $lease = $storeType.GetMethod('LockWrites',$instance).Invoke($segStore,$null)
+            try {
+                foreach ($n in 0..2) {
+                    $item = $storeType.GetMethod('ReadPending',$instance).Invoke($detStore,([object[]]@([int]$n)))
+                    $storeType.GetMethod('Write',$instance).Invoke($segStore,[object[]]@([int]$n,$item.Item1,$item.Item2))
+                }
+            } finally { $lease.Dispose() }
+            $segOptions=$optionsType.GetConstructors()[0].Invoke([object[]]@("$suite\images",'','',$task,$true,$false,$false))
+            Wait-Editor (Invoke-Editor 'OpenSource' @($segOptions.PSObject.BaseObject,$null,$null))
+            Assert ($null -eq $storeField.GetValue($editor) -and $editorType.GetField('_batchPending',$instance).GetValue($editor).Count -eq 0) 'Opened historical predictions automatically.'
+            Assert ($editor.FindName('BatchReviewOptions').Visibility -eq 'Collapsed' -and
+                $editor.FindName('ImageList').Tag -eq 'Collapsed' -and $list.Items.Count -eq 0) 'Review shown on open.'
+            foreach ($n in 1,2,0) {
+                Wait-Editor (Invoke-Editor 'Navigate' (,[int]$n))
+                Assert ($activeTool.GetValue($editor) -eq $draw -and $list.Items.Count -eq 0) 'Seg tool was changed.'
+            }
+            Wait-Editor (Invoke-Editor 'ManageBatchHistory' (,$false))
+            Assert ($editorType.GetField('_batchPending',$instance).GetValue($editor).Count -eq 3) 'Explicit restore failed.'
+            Wait-Editor (Invoke-Editor 'OpenNextBatchReview')
+            Assert ($activeTool.GetValue($editor) -eq $tool -and $list.Items.Count -gt 0) 'Explicit next review failed.'
+            foreach ($manual in 'Smart','Select','Pan','Draw') {
+                Wait-Editor (Invoke-Editor 'Navigate' (,[int]2))
+                Assert ($list.Items[0].Caption -match '^[01]\.\d{2} · ') 'Expected a decimal confidence score.'
+                Invoke-Editor 'SetTool' @([Enum]::Parse($tool.GetType(),$manual),$false)
+                Wait-Editor (Invoke-Editor 'Navigate' (,[int]1))
+                Assert ($activeTool.GetValue($editor).ToString() -eq $manual -and $list.Items.Count -eq 0) "Model replaced $manual."
+                Wait-Editor (Invoke-Editor 'ManageBatchHistory' (,$false))
+            }
+            $removed = $storeType.GetMethod('Clear',$instance).Invoke($segStore,(,[Threading.CancellationToken]::None))
+            Assert ($removed -eq 3 -and (Test-Path "$suite/images/000$($photo.Extension)")) 'Cache scope error'
+            $task = [Enum]::Parse($task.GetType(),'Det')
+            Set-Dataset $suite -Restore -WithoutModel
+            Write-Host 'SEG POLYGON NAVIGATION PASSED'
+        }
+        foreach ($auto in $true,$false) {
+            $editor.FindName('AutoPredict').IsChecked = $auto
+            Invoke-Editor 'SetTool' @($draw,$false)
+            foreach ($target in 1,2,1,0) {
+                Wait-Editor (Invoke-Editor 'Navigate' (,[int]$target))
+                Assert ($activeTool.GetValue($editor) -eq $draw -and $list.Items.Count -eq 0) 'Pending review interrupted manual drawing.'
+            }
+            Wait-Editor (Invoke-Editor 'ManageBatchHistory' (,$false))
+            Assert ((Candidate-Geometry) -ceq $expected) 'Explicit review did not recover pending candidates.'
+        }
+        Write-Host 'MANUAL TOOL RETENTION AND REVIEW RESTORE PASSED'
         $preview.UpdateLayout()
         $capture = [Windows.Media.Imaging.RenderTargetBitmap]::new(1250,770,96,96,[Windows.Media.PixelFormats]::Pbgra32)
         $capture.Render($preview)

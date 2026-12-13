@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DataEnhance · 七页工作区对照</title>
+<style>
+*{box-sizing:border-box}
+body{background:#f1f5fa;color:#192f49;font:15px/1.6 "Segoe UI","Microsoft YaHei UI",sans-serif;margin:0}
+main{max-width:1860px;margin:auto;padding:clamp(12px,3.2vw,52px)}
+header,nav,section{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+header{justify-content:space-between} h1{font-size:clamp(20px,2vw,30px);margin:0}
+button{background:white;color:#274567;border:1px solid #cbd8ea;font:inherit;padding:.45em 1em;border-radius:6px;cursor:pointer}
+button:hover{border-color:#1762df} button[aria-pressed=true]{background:#155ce0;color:white;border-color:transparent}
+nav{margin:22px 0 12px;gap:6px}p{margin:8px 0 20px} small{font-size:14px;color:#506982}
+figure{margin:0;flex:1;min-width:min(100%,550px);background:white;border:1px solid #cbd8ea;border-radius:8px;overflow:hidden}
+figcaption{padding:.6em 1em;font-weight:600}figure:last-child figcaption{color:#155ce0}
+img{width:100%;height:auto;display:block}
+section.stack{display:grid;grid-template-columns:1fr;max-width:1368px;margin:auto}
+footer{margin-top:18px}
+</style>
+</head>
+<body>
+<main>
+<header><h1>DataEnhance · 七页工作区对照</h1><button id="layout" aria-pressed="false">纵向大图</button></header>
+<nav aria-label="选择页面"></nav>
+<p id="note" aria-live="polite"></p>
+<section>
+<figure><figcaption>V4.3　基线</figcaption><a href="views/v43-frozen-0.png"><img src="views/v43-frozen-0.png" width="1366" height="768" alt="V4.3 图像标注"></a></figure>
+<figure><figcaption>V5.0　升级后</figcaption><a href="views/release-0.png"><img src="views/release-0.png" width="1366" height="768" alt="V5.0 图像标注"></a></figure>
+</section>
+<footer><small>同机 WPF 离屏渲染 · 1366 × 768 · 100% · 点击截图可查看原始尺寸。标注与可视化使用相同的合成工件，其他页面展示初始状态。</small></footer>
+</main>
+<script>
+const pages=[
+ ['图像标注','工具移到画布左侧，右侧集中显示对象操作和图像列表。画布高度从 532 增至 587 像素。'],
+ ['HALCON 转 YOLO','转换前可检查环境和输入，完成后从报告核对结果，或带入可视化与划分。'],
+ ['YOLO 转 HALCON','预先核对类别、输入目录与目标文件，再查看转换报告。'],
+ ['图像裁切','网格预览按第一张图估算图块数量。可选图试跑，成功后将结果加入划分。'],
+ ['数据增强','按变换类型设置参数。自动并行根据图片和可用内存限制进程数。'],
+ ['标注可视化','加载后折叠路径设置。此样例中，首屏可见画布从约 136 增至 598 像素。'],
+ ['划分数据集','验证集样本范围有四种，默认仅原始图像。预览类别和来源分布后，再导出图像、标签与训练配置。']
+]
+const nav=document.querySelector('nav'), layout=document.querySelector('#layout')
+function show(i){
+ if(!pages[i])i=0
+ document.querySelector('#note').textContent=pages[i][1]
+ Array.from(nav.children).forEach((b,j)=>b.setAttribute('aria-pressed',i===j))
+ document.querySelectorAll('img').forEach((img,j)=>{
+   img.parentNode.href=img.src='views/'+(j?'release':'v43-frozen')+'-'+i+'.png'
+   img.alt=(j?'V5.0 ':'V4.3 ')+pages[i][0]
+ })
+}
+pages.forEach(([text],i)=>{
+ const b=document.createElement('button')
+ b.textContent=text
+ b.onclick=()=>location.hash=String(i)
+ nav.append(b)
+})
+layout.onclick=()=>layout.setAttribute('aria-pressed',document.querySelector('section').classList.toggle('stack'))
+window.onhashchange=()=>show(Number(location.hash.slice(1)))
+window.onhashchange()
+</script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference='Stop'
+$ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot -Parent
 $run=Join-Path $PSScriptRoot ('ui_paths_classes_'+(Get-Date -Format 'yyyyMMdd_HHmmss_fff'))
 $env:DATAENHANCE_USER_DIR=Join-Path $run 'user'
@@ -121,8 +121,10 @@ try{
     Set-Content "$labels\class_info.json" '{"class_ids":[7],"class_names":["冲突名称"]}' -Encoding utf8
     LoadPreview
     AssertText '发现多份不一致的 class_info.json';AssertClass '7';AssertClass '（未提供类名）'
+    (Find '数据路径与标注设置' ([Windows.Automation.ControlType]::Group)).GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     SetField '类别信息文件（可选）' "$run\override.json";LoadPreview
     AssertClass '自定义类别'
+    (Find '数据路径与标注设置' ([Windows.Automation.ControlType]::Group)).GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     SetField '类别信息文件（可选）' '';SetField '图像目录' "$noJson\images";SetField '标签目录' "$noJson\labels";LoadPreview
     AssertText '未找到 class_info.json';AssertClass '7';AssertClass '（未提供类名）'
     Write-Host "AUTO OUTPUTS / HINTS / 16-WORKER CONFIG / PREVIEW CLASS TABLE PASS: $run"

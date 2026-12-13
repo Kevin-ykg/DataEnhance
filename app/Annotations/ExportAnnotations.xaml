@@ -5,10 +5,12 @@
         Title="导出标注" Width="590" SizeToContent="Height" ResizeMode="NoResize"
         WindowStartupLocation="CenterOwner" FontFamily="Microsoft YaHei UI" FontSize="13">
     <StackPanel Margin="16">
+        <c:CopyableText x:Name="Scope" Foreground="#25435F" Margin="6,0,6,12" TextWrapping="Wrap"/>
         <DockPanel>
             <c:CopyableText Text="标注格式" Width="155" Margin="6,0,0,0" VerticalAlignment="Center"/>
             <ComboBox x:Name="FormatList" AutomationProperties.Name="标注格式" />
         </DockPanel>
+        <c:CopyableText x:Name="Loss" Foreground="#8A530B" TextWrapping="Wrap" Margin="6"/>
         <c:PathField x:Name="Destination" Title="导出到" Kind="dir"/>
         <CheckBox x:Name="CurrentImageOnly" Content="仅导出当前图像" />
         <CheckBox x:Name="CopyImages" Content="同时复制对应图像" />

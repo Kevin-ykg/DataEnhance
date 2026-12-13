@@ -43,6 +43,45 @@ public sealed class CancelTrainingSplit<T>(CancellationTokenSource source) : IPr
 function Assert($condition,[string]$message) {
     if (!$condition) { throw "ASSERT: $message" }
 }
+# 暂时持有不允许改名的目录句柄，测试发布时的取消、冲突和恢复。
+Add-Type -TypeDefinition @'
+using System;
+using System.Threading.Tasks;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class SplitDirectoryLease {
+    [DllImport("kernel32", EntryPoint="CreateFileW", ExactSpelling=true, SetLastError=true, CharSet=CharSet.Unicode)]
+    static extern SafeFileHandle Open(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+    public static SafeFileHandle Hold(string path, int milliseconds) {
+        var handle = Open(path, 0x80000000, 3, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+        if (handle.IsInvalid) throw new System.ComponentModel.Win32Exception();
+        if (milliseconds > 0) _ = Task.Delay(milliseconds).ContinueWith(_ => handle.Dispose());
+        return handle;
+    }
+}
+'@
+$publish = $splitApi.DeclaringType.GetMethod('Publish',[Reflection.BindingFlags]'Static,NonPublic')
+$staged = (New-Item -ItemType Directory -Path "$run\held").FullName
+$final = "$run\delivered"
+$held = [SplitDirectoryLease]::Hold($staged,160)
+try {
+    $publish.Invoke($null,[object[]]@($staged.PSObject.BaseObject,$final.PSObject.BaseObject,[Threading.CancellationToken]::None))
+    Assert ($held.IsClosed -and (Test-Path $final)) 'Publication must wait for release of the directory'
+} finally { $held.Dispose() }
+$staged = (New-Item -ItemType Directory -Path "$run\held2").FullName
+$held = [SplitDirectoryLease]::Hold($staged,0)
+$ct=[Threading.CancellationTokenSource]::new()
+try {
+    $ct.CancelAfter(85)
+    try { $publish.Invoke($null,[object[]]@($staged.PSObject.BaseObject,"$run\cancelled",$ct.Token)); throw 'Cancellation was ignored' }
+    catch { if ($_.Exception.GetBaseException() -isnot [OperationCanceledException]) {throw} }
+    Assert (!(Test-Path "$run\cancelled")) 'Published while cancelled'
+} finally { $ct.Dispose(); $held.Dispose() }
+Set-Content "$final\marker.txt" 'preserve'
+try { $publish.Invoke($null,[object[]]@($staged.PSObject.BaseObject,$final.PSObject.BaseObject,[Threading.CancellationToken]::None)); throw 'Overwrote existing directory' }
+catch { if ($_.Exception.GetBaseException() -isnot [IO.IOException]) {throw} }
+Assert ((Get-Content "$final\marker.txt") -eq 'preserve') 'Conflicting output must remain unchanged'
+Write-Host 'PUBLISH RETRY / CANCEL / CONFLICT PASSED'
 function Paint([string]$path,[int]$index) {
     $bitmap = [Drawing.Bitmap]::new(96,80)
     try {
@@ -65,10 +104,17 @@ function Source([string]$directory,[string]$annotation = 'Det') {
     $optionsType.GetConstructors()[0].Invoke([object[]]@("$directory\images","$directory\labels",'',$task,$true,$false,$false))
 }
 function Export-Split([object[]]$sources,[int]$seed = 42,[double]$fraction = 0.7,$progress=$null,
-                      [Threading.CancellationToken]$cancel=[Threading.CancellationToken]::None) {
+                      [Threading.CancellationToken]$cancel=[Threading.CancellationToken]::None,[switch]$Strict,[switch]$Change,[string]$Scope) {
     $typed = [Array]::CreateInstance($optionsType,$sources.Length)
     for ($i=0; $i -lt $sources.Length; $i++) { $typed.SetValue($sources[$i].PSObject.BaseObject,$i) }
     $settings = $settingsType.GetConstructors()[0].Invoke([object[]]@($output.PSObject.BaseObject,$fraction,$seed))
+    if ($Strict -or $Scope) {
+        if ($Strict) { $settings.OriginalsOnly=$true } else { $settings.Scope=$Scope }
+        $plan=$splitApi.DeclaringType.GetMethod('Preview',[Reflection.BindingFlags]'Static,NonPublic').Invoke($null,[object[]]@($typed.PSObject.BaseObject,$settings.PSObject.BaseObject,$null,$cancel))
+        Assert ($plan.Text -match '训练' -and $plan.Text -match '验证') 'Missing preview counts'
+        $settingsType.GetProperty('ExpectedFingerprint',[Reflection.BindingFlags]'Instance,NonPublic').SetValue($settings,$plan.Fingerprint)
+        if ($Change) { Add-Content -LiteralPath "$duplicate\labels\同字节.txt" -Value '' }
+    }
     $splitApi.Invoke($null,[object[]]@($typed.PSObject.BaseObject,$settings.PSObject.BaseObject,$progress.PSObject.BaseObject,$cancel))
 }
 function Reject-Export([scriptblock]$action,[string]$message) {
@@ -134,6 +180,12 @@ for ($i=0; $i -le 8; $i++) {
             Where-Object { $_.BaseName -eq $tile.BaseName -or $_.BaseName -match ('^' + [regex]::Escape($tile.BaseName) + '_aug1(_empty)?$') })
         Assert ($children.Count -eq 1) 'Expected one augmented result or retained empty crop.'
         $origin = (Get-Content -LiteralPath "$($children[0].FullName).origin.tsv").Split([char]9)
+        if ($origin[4] -eq 'augment' -and !(Test-Path "$run\recrop")) {
+            $null = New-Item -Type Directory "$run\recrop\images","$run\recrop\labels"
+            $null = Worker @('op','tile','task','Det','image',$children[0].FullName,'label',"$augmented\labels\$folder\$($children[0].BaseName).txt",
+                'outImages',"$run\recrop\images",'outLabels',"$run\recrop\labels",'width','64','height','56','strideX','48','strideY','48','minArea','1','keepEmpty','1')
+            Assert ((Get-Content "$run\recrop\images\*.origin.tsv") -match 'augment$') 'Augmented crop classified as plain tile'
+        }
         Assert ($origin[1] -eq $rootHash -and $origin[2] -eq $image -and $origin[3] -eq $tile.FullName -and
             $origin[4] -in 'augment','augment-copy') 'Crop-to-augmentation ancestry was lost.'
     }
@@ -147,6 +199,30 @@ $edited = "$raw\images\上层\重编码.png"
 Paint $edited 15
 [IO.File]::Move($edited,$original,$true)
 $sources = @((Source $raw),(Source $tiles),(Source $augmented),(Source $duplicate))
+foreach ($scope in 'Tiles','OriginalsAndTiles','All') {
+    $sample = Export-Split $sources -Scope $scope
+    $records = @(Rows $sample.Directory)
+    Assert-Disjoint $records
+    $meta = Get-Content "$($sample.Directory)\split-summary.json" -Raw | ConvertFrom-Json
+    Assert ($meta.validationScope -eq $scope -and $meta.excluded+$records.Count -eq 73) 'Scope or count mismatch'
+    $ops = @($records | Where-Object split -eq val | ForEach-Object {$_.origin.operation} | Sort-Object -Unique)
+    if ($scope -eq 'All') {
+        Assert ($meta.excluded -eq 0 -and $ops -contains 'original' -and $ops -contains 'tile') 'Full groups lost samples'
+        continue
+    }
+    $expected = @{Tiles='tile';OriginalsAndTiles='original,tile'}
+    Assert (($ops -join ',') -eq $expected[$scope]) "Unexpected validation operations $scope $ops"
+}
+Reject-Export { Export-Split @($sources[0]) -Scope Tiles } '验证集需要'
+$strictExport = Export-Split $sources -Strict
+$strictRows = @(Rows $strictExport.Directory)
+Assert-Disjoint $strictRows
+$summary=Get-Content "$($strictExport.Directory)\split-summary.json" -Raw | ConvertFrom-Json
+Assert ($summary.OriginalsOnly -and $summary.excluded -gt 0 -and $summary.excluded+$strictRows.Count -eq 73) 'Derived validation leakage or wrong exclusion count'
+Assert (@($strictRows | Where-Object { $_.split -eq 'val' -and $_.origin.operation -ne 'original' }).Count -eq 0) 'Derived sample in validation'
+Reject-Export { Export-Split @($sources[1],$sources[2]) -Strict } '验证集需要'
+Reject-Export { Export-Split $sources -Strict -Change } '预览后输入'
+Write-Host "ORIGINALS ONLY: train $($summary.train.images) val $($summary.val.images) excluded $($summary.excluded)"
 $first = Export-Split $sources
 $again = Export-Split $sources
 $different = Export-Split $sources -seed 907

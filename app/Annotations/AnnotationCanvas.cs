@@ -27,6 +27,39 @@ public sealed class AnnotationCanvas : FrameworkElement
                                int Vertex = -1, bool Rectangle = false);
 
     private BitmapSource? _photo;
+    internal BitmapSource? DisplayOverview { private get; set; }
+    private ImageSource? _staticLayer;
+    private (Rect Photo, Size View, double Dpi, int Drag) _lastView;
+    private readonly HashSet<AnnotationShape> _hidden = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<AnnotationShape> _locked = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<int> _hiddenClasses = [], _lockedClasses = [];
+    private byte _fill = 43;
+    private void ResetLayer() { _staticLayer = null; InvalidateVisual(); }
+    internal bool Protected(int index) => index >= 0 && (_locked.Contains(_shapes[index]) || _lockedClasses.Contains(_shapes[index].ClassId));
+    internal bool Hidden(int index) => _hidden.Contains(_shapes[index]) || _hiddenClasses.Contains(_shapes[index].ClassId);
+    internal void ChangeDisplay(string mode, int[] indices, int category)
+    {
+        static void Flip<T>(HashSet<T> set, T key) { if (!set.Add(key)) set.Remove(key); }
+        if (mode == "show") { _hidden.Clear(); _locked.Clear(); _hiddenClasses.Clear(); _lockedClasses.Clear(); }
+        if (mode == "hideClass") Flip(_hiddenClasses, category);
+        if (mode == "lockClass") Flip(_lockedClasses, category);
+        if (mode is "hide" or "lock")
+            foreach (int index in indices) Flip(mode == "hide" ? _hidden : _locked, _shapes[index]);
+        if (mode == "opacity") _fill = (byte)((_fill + 43) % 129);
+        ResetLayer();
+    }
+
+    internal void Locate(int index)
+    {
+        if (index < 0 || index >= _shapes.Length || _photo == null) return;
+        Rect bounds = Rect.Empty;
+        foreach (var point in _shapes[index].Vertices) bounds.Union(point);
+        _fit = false;
+        _scale = Math.Min(32, .68 * Math.Min(RenderSize.Width / Math.Max(bounds.Width,1), RenderSize.Height / Math.Max(bounds.Height,1)));
+        _origin = new Point(RenderSize.Width/2, RenderSize.Height/2) - (Vector)AnnotationGeometry.Center(bounds.TopLeft,bounds.BottomRight)*_scale;
+        ReportZoom();
+        InvalidateVisual();
+    }
     private AnnotationTask _task;
     private AnnotationShape[] _shapes = [];
     private IReadOnlyDictionary<int, string> _names = new Dictionary<int, string>();
@@ -73,6 +106,8 @@ public sealed class AnnotationCanvas : FrameworkElement
     {
         CancelDraft();
         _photo = bitmap;
+        DisplayOverview = null;
+        ChangeDisplay("show", [], 0);
         _task = task;
         _editable = editable;
         SetProposal(null);
@@ -81,6 +116,7 @@ public sealed class AnnotationCanvas : FrameworkElement
 
     internal void SetOverlay(AnnotationShape[] shapes, int selected, IReadOnlyDictionary<int, string> names, int classId)
     {
+        ResetLayer();
         _shapes = shapes;
         _selected = selected;
         _names = names;
@@ -136,6 +172,7 @@ public sealed class AnnotationCanvas : FrameworkElement
 
     internal void SetVisibilityOptions(bool shapes, bool labels, bool crosshair)
     {
+        ResetLayer();
         _showShapes = shapes;
         _showLabels = labels;
         _crosshair = crosshair;
@@ -318,7 +355,7 @@ public sealed class AnnotationCanvas : FrameworkElement
 
     private void SelectAt(Point view, int clicks)
     {
-        if (_selected >= 0)
+        if (_selected >= 0 && !Protected(_selected) && !Hidden(_selected))
         {
             var points = _shapes[_selected].Vertices;
             if (_task == AnnotationTask.Obb && (RotationHandle(points) - view).Length <= HitRadius)
@@ -346,11 +383,12 @@ public sealed class AnnotationCanvas : FrameworkElement
                 return;
         }
         Point pixel = ToPixel(view);
-        int hit = PhotoRect.Contains(view)
-            ? Array.FindLastIndex(_shapes, shape => AnnotationGeometry.Hits(shape.Vertices, pixel, 5 / _scale))
-            : -1;
+        int hit = -1;
+        if (PhotoRect.Contains(view))
+            for (int i = _shapes.Length - 1; i >= 0; i--)
+                if (!Hidden(i) && AnnotationGeometry.Hits(_shapes[i].Vertices, pixel, 5 / _scale)) { hit=i; break; }
         ShapeSelected?.Invoke(hit);
-        if (hit >= 0)
+        if (hit >= 0 && !Protected(hit))
             StartDrag(new(DragKind.Move, view, MouseButton.Left, hit));
     }
 
@@ -494,7 +532,7 @@ public sealed class AnnotationCanvas : FrameworkElement
 
     private bool CommitGeometry(int index, Point[] points)
     {
-        if (!AnnotationGeometry.IsEditableShape(_task, points, PhotoSize))
+        if (Protected(index) || !AnnotationGeometry.IsEditableShape(_task, points, PhotoSize))
         {
             Note?.Invoke("轮廓无效。请让顶点位于图像内，并避免重合、自交或零面积。");
             return false;
@@ -511,15 +549,44 @@ public sealed class AnnotationCanvas : FrameworkElement
         if (_photo == null)
             return;
         Rect photo = PhotoRect;
-        context.DrawImage(_photo, photo);
+        var density = VisualTreeHelper.GetDpi(this);
+        var source = DisplayOverview is { } small && photo.Width * density.DpiScaleX <= small.PixelWidth &&
+            photo.Height * density.DpiScaleY <= small.PixelHeight ? small : _photo;
+        context.DrawImage(source, photo);
         context.PushClip(new RectangleGeometry(photo));
         if (_showShapes)
         {
-            for (int i = 0; i < _shapes.Length; i++)
-                if (i != _selected)
-                    DrawShape(context, i);
-            if (_selected >= 0)
-                DrawShape(context, _selected);
+            // 大量对象仅在视图或标注改变时栅格化，拖动对象与提示点保持矢量绘制。
+            int moving = _drag?.Shape ?? -1;
+            double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
+            var key = (photo, RenderSize, dpi, moving);
+            if (_staticLayer == null || key != _lastView)
+            {
+                var group = new DrawingGroup();
+                using (var draw = group.Open())
+                {
+                    for (int i = 0; i < _shapes.Length; i++)
+                        if (i != _selected && i != moving && !Hidden(i)) DrawShape(draw, i);
+                    if (_selected >= 0 && _selected != moving && !Hidden(_selected)) DrawShape(draw, _selected);
+                }
+                group.Freeze();
+                var rect = new Rect(RenderSize);
+                if (_shapes.Length >= 200 && rect.Width * rect.Height * dpi * dpi is > 0 and < 8400000)
+                {
+                    var visual = new DrawingVisual();
+                    using (var dc = visual.RenderOpen()) dc.DrawDrawing(group);
+                    var bitmap = new RenderTargetBitmap((int)Math.Ceiling(rect.Width*dpi), (int)Math.Ceiling(rect.Height*dpi),
+                        96*dpi,96*dpi,PixelFormats.Pbgra32);
+                    bitmap.Render(visual);
+                    bitmap.Freeze();
+                    _staticLayer = bitmap;
+                }
+                else _staticLayer = new DrawingImage(group);
+                _lastView = key;
+            }
+            if (_staticLayer is DrawingImage drawing) context.DrawDrawing(drawing.Drawing);
+            else context.DrawImage(_staticLayer, new Rect(0,0,_staticLayer.Width,_staticLayer.Height));
+            if (moving >= 0 && !Hidden(moving)) DrawShape(context, moving);
         }
         DrawDraft(context);
         if (_proposal != null)
@@ -537,8 +604,7 @@ public sealed class AnnotationCanvas : FrameworkElement
                 var brush = ClassBrush(candidate.ClassId);
                 DrawOutline(context, candidate.Vertices, brush, 2.25, true, dashed: true);
                 if (_showLabels)
-                    DrawCaption(context, candidate.Vertices, brush,
-                        $"{candidate.Name ?? candidate.ClassId.ToString(CultureInfo.InvariantCulture)} · {candidate.Score:P0}", 1);
+                    DrawCaption(context, candidate.Vertices, brush, candidate.ScoreText, 1);
             }
             if (_selectedCandidate >= 0 && _selectedCandidate < _modelCandidates.Length)
             {
@@ -547,8 +613,7 @@ public sealed class AnnotationCanvas : FrameworkElement
                 DrawOutline(context, candidate.Vertices, Brushes.White, 5, true);
                 DrawOutline(context, candidate.Vertices, brush, 3, true, dashed: true);
                 if (_showLabels)
-                    DrawCaption(context, candidate.Vertices, brush,
-                        $"{candidate.Name ?? candidate.ClassId.ToString(CultureInfo.InvariantCulture)} · {candidate.Score:P0}", 1.5);
+                    DrawCaption(context, candidate.Vertices, brush, candidate.ScoreText, 1.5);
             }
         }
         if (_crosshair && _hovering)
@@ -558,7 +623,7 @@ public sealed class AnnotationCanvas : FrameworkElement
             context.DrawLine(pen, new Point(_pointer.X, photo.Top), new Point(_pointer.X, photo.Bottom));
         }
         context.Pop();
-        if (_showShapes && _selected >= 0 && _tool == AnnotationTool.Select)
+        if (_showShapes && _selected >= 0 && !Protected(_selected) && !Hidden(_selected) && _tool == AnnotationTool.Select)
             DrawHandles(context, _selected);
     }
 
@@ -583,6 +648,10 @@ public sealed class AnnotationCanvas : FrameworkElement
     {
         var shape = _shapes[index];
         Point[] points = DisplayedVertices(index);
+        var bounds = Rect.Empty;
+        foreach (var point in points) bounds.Union(ToView(point));
+        bounds.Inflate(170, 26);
+        if (!bounds.IntersectsWith(new Rect(RenderSize))) return;
         var brush = ClassBrush(shape.ClassId);
         bool selected = index == _selected;
         DrawOutline(context, points, brush, selected ? 2.4 : 1.5, true);
@@ -669,7 +738,7 @@ public sealed class AnnotationCanvas : FrameworkElement
         var pen = new Pen(color, thickness) { LineJoin = PenLineJoin.Round };
         if (dashed)
             pen.DashStyle = DashStyles.Dash;
-        var body = closed ? new SolidColorBrush(Color.FromArgb(43, color.Color.R, color.Color.G, color.Color.B)) : null;
+        var body = closed ? new SolidColorBrush(Color.FromArgb(_fill, color.Color.R, color.Color.G, color.Color.B)) : null;
         context.DrawGeometry(body, pen, geometry);
     }
 

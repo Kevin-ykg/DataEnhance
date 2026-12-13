@@ -29,6 +29,7 @@ static std::wstring suffix(fs::path p)
 struct SourceOrigin
 {
     std::string sha256, original;
+    bool augmented = false;
 };
 
 static bool legacyDerivedName(const fs::path &source)
@@ -79,7 +80,7 @@ static SourceOrigin readOrigin(const fs::path &source)
         (values[4] != "tile" && values[4] != "augment" && values[4] != "augment-copy" && values[4] != "original") ||
         std::getline(text, field))
         throw std::runtime_error("Invalid image origin record");
-    return {values[1], values[2]};
+    return {values[1], values[2], values[4] == "augment" || values[4] == "augment-copy"};
 }
 
 static std::string originRecord(const fs::path &source, const SourceOrigin &origin, const char *operation)
@@ -197,7 +198,7 @@ static int augment(const Args &a, fs::path src, const cv::Mat &original, const L
     count = 0;
     const bool keepEmpty = flag(a, L"keepEmpty", true), angleOutput = flag(a, L"angleOutput");
     const std::wstring stem = src.stem().wstring();
-    cv::Mat image, scratch, noise, noiseSum;
+    cv::Mat image, scratch, noise;
     Labels l;
     std::vector<int> selected;
     selected.reserve(ops.size());
@@ -267,8 +268,7 @@ static int augment(const Args &a, fs::path src, const cv::Mat &original, const L
                     noise.create(source.size(), CV_16SC3);
                     cv::RNG crng(rng());
                     crng.fill(noise, cv::RNG::NORMAL, 0, sigma);
-                    cv::add(source, noise, noiseSum, cv::noArray(), CV_16S);
-                    noiseSum.convertTo(image, CV_8U);
+                    cv::add(source, noise, image, cv::noArray(), CV_8U);
                     break;
                 }
                 case 7: {
@@ -609,7 +609,7 @@ static int processFile(const Args &a, int &produced)
     auto img = readImage(src, derived && origin.sha256.empty() ? &origin.sha256 : nullptr);
     auto labels = readLabels(get(a, L"label"), img.size(), t, deg, flag(a, L"missingEmpty"));
     if (op == L"tile")
-        return tile(a, src, img, labels, t, deg, produced, originRecord(src, origin, "tile"));
+        return tile(a, src, img, labels, t, deg, produced, originRecord(src, origin, origin.augmented ? "augment" : "tile"));
     if (op == L"augment")
         return augment(a, src, img, labels, t, deg, produced, originRecord(src, origin, "augment"));
     if (op == L"preview")

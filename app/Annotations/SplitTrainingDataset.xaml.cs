@@ -19,6 +19,8 @@ public partial class SplitTrainingDataset : UserControl
     private readonly ObservableCollection<Source> _sources = [];
     private Func<AnnotationOptions?>? _currentAnnotation;
     private CancellationTokenSource? _run;
+    internal Func<bool>? ConfirmSource { get; set; }
+    private (AnnotationOptions[] Sources, TrainingSplitOptions Settings, TrainingSplit.Overview Plan)? _preview;
     private bool _available = true;
     internal bool IsRunning => _run != null;
     internal event Action? RunningChanged;
@@ -26,6 +28,12 @@ public partial class SplitTrainingDataset : UserControl
     public SplitTrainingDataset()
     {
         InitializeComponent();
+        ScopePicker.SelectionChanged += (_, _) =>
+        {
+            _preview = null;
+            Overview.Text = "";
+            Status.Text = "验证集范围已更改，请重新预览分布。";
+        };
         SourceList.ItemsSource = _sources;
         SourceList.SelectionChanged += (_, _) => RefreshActions();
         Loaded += (_, _) => RefreshActions();
@@ -48,13 +56,15 @@ public partial class SplitTrainingDataset : UserControl
     {
         bool editable = _available && !IsRunning;
         Form.IsEnabled = editable;
+        ScopePicker.IsEnabled = editable;
+        PreviewSplit.IsEnabled = editable;
         ExportSplit.IsEnabled = editable;
         UseCurrent.IsEnabled = editable && _currentAnnotation?.Invoke() != null;
         RemoveSource.IsEnabled = editable && SourceList.SelectedItem != null;
         CancelSplit.IsEnabled = _run is { IsCancellationRequested: false };
     }
 
-    private void Add(AnnotationOptions options)
+    internal void Add(AnnotationOptions options)
     {
         if (_sources.Count > 0 && options.Task != _sources[0].Options.Task)
         {
@@ -89,7 +99,7 @@ public partial class SplitTrainingDataset : UserControl
 
     private void UseCurrent_Click(object sender, RoutedEventArgs e)
     {
-        if (_currentAnnotation?.Invoke() is AnnotationOptions options)
+        if (_currentAnnotation?.Invoke() is AnnotationOptions options && ConfirmSource?.Invoke() != false)
             Add(options);
     }
 
@@ -125,14 +135,15 @@ public partial class SplitTrainingDataset : UserControl
             Status.Text = "随机种子须为 0～2147483647 的整数。";
         else
         {
-            await Export(new(directory, percent / 100, seed));
+            await Export(new(directory, percent / 100, seed) { Scope = Enum.Parse<ValidationScope>((string)((ComboBoxItem)ScopePicker.SelectedItem).Tag) }, sender == PreviewSplit);
         }
     }
 
-    private async Task Export(TrainingSplitOptions options)
+    private async Task Export(TrainingSplitOptions options, bool previewOnly)
     {
         // UI 线程取一次来源快照。切换主标签时仍保留运行状态，过期进度不会覆盖最终结果。
         var sources = _sources.Select(source => source.Options).ToArray();
+        if (sources.Contains(_currentAnnotation?.Invoke()) && ConfirmSource?.Invoke() == false) return;
         using var cancellation = new CancellationTokenSource();
         _run = cancellation;
         Status.Text = "正在准备划分…";
@@ -151,7 +162,19 @@ public partial class SplitTrainingDataset : UserControl
         });
         try
         {
+            Overview.Text = "";
+            var plan = !previewOnly && _preview is { } cached && cached.Settings == options && cached.Sources.SequenceEqual(sources)
+                ? cached.Plan
+                : await Task.Run(() => TrainingSplit.Preview(sources, options, progress, cancellation.Token));
+            _preview = (sources, options, plan);
+            Overview.Text = plan.Text;
+            if (previewOnly) { Status.Text = "预览完成 · 未写入文件"; Overview.BringIntoView(); return; }
+            if (plan.Excluded > 0 && MessageBox.Show(Window.GetWindow(this),
+                plan.Text + "\n继续导出？", "确认分组", MessageBoxButton.OKCancel) != MessageBoxResult.OK)
+            { Status.Text = "已取消导出"; return; }
+            options = options with { ExpectedFingerprint = plan.Fingerprint };
             var result = await Task.Run(() => TrainingSplit.Export(sources, options, progress, cancellation.Token));
+            WorkspaceHistory.Current.Record($"划分 · 训练 {result.TrainImages} · 验证 {result.ValidationImages} · {result.Directory}");
             Status.Text = $"训练 {result.TrainImages} 张（{result.TrainGroups} 组） · 验证 {result.ValidationImages} 张" +
                 $"（{result.ValidationGroups} 组） · 跳过未标注 {result.SkippedUnlabeled} 张\n" +
                 Path.Combine(result.Directory, "data.yaml");
